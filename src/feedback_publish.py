@@ -275,17 +275,63 @@ def finish_receipt(
         return False
 
 
+def _run_scope(record: dict, path: Path) -> tuple[str, str] | None:
+    run_id, attempt_id = record.get("run_id"), record.get("attempt_id")
+    if is_safe_ref(run_id) and is_safe_ref(attempt_id) and path.stem == f"{run_id}__{attempt_id}":
+        return run_id, attempt_id
+    return None
+
+
+def _read_receipt_header(path: Path) -> dict | None:
+    try:
+        row = json.loads(path.read_bytes())
+        if (
+            isinstance(row, dict) and row.get("schema_version") == RECEIPT_SCHEMA
+            and row.get("owner") == OWNER and _run_scope(row, path) is not None
+            and "terminal" in row and (row["terminal"] is None or isinstance(row["terminal"], dict))
+        ):
+            return row
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, RecursionError):
+        log.warning("SID receipt could not be read", exc_info=True)
+    return None
+
+
 def read_receipts(root: Path | None = None) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for path in sorted(native_path(runs_dir(root)).glob("*.json")):
-        try:
-            receipt = json.loads(path.read_text(encoding="utf-8"))
-            events = _read_checkpoints(path.with_suffix(".jsonl"))
-            if events:
-                receipt["checkpoints"] = events
-            rows.append(receipt)
-        except (OSError, ValueError):
-            log.warning("SID receipt could not be read", exc_info=True)
+    directory = native_path(runs_dir(root))
+    paths = set(directory.glob("*.json"))
+    paths.update(path.with_suffix(".json") for path in directory.glob("*.jsonl"))
+    rows = []
+    for path in sorted(paths):
+        header = _read_receipt_header(path)
+        events = _read_checkpoints(path.with_suffix(".jsonl"))
+        scopes = [_run_scope(event, path) for event in events]
+        if header is not None:
+            scope = _run_scope(header, path)
+        else:
+            known_scopes = {scope for scope in scopes if scope is not None}
+            if len(known_scopes) != 1:
+                # An older unbound journal or an ambiguous stem cannot establish ownership.
+                continue
+            scope, = known_scopes
+        checkpoints = [
+            {key: value for key, value in event.items() if key not in {"run_id", "attempt_id"}}
+            for event, event_scope in zip(events, scopes)
+            if event_scope == scope or (
+                header is not None and "run_id" not in event and "attempt_id" not in event
+            )
+        ]
+        if header is None:
+            run_id, attempt_id = scope
+            row = {"schema_version": RECEIPT_SCHEMA, "owner": OWNER,
+                   "run_id": run_id, "attempt_id": attempt_id,
+                   "terminal": None, "receipt_state": "checkpoint_only"}
+        else:
+            row = header
+        if checkpoints:
+            row["checkpoints"] = checkpoints
+        rows.append(row)
     return rows
 
 
@@ -297,7 +343,8 @@ def write_checkpoint(
     if not all(is_safe_ref(item) for item in (run_id, attempt_id, step_id)):
         return False
     path = native_path(runs_dir(root) / f"{run_id}__{attempt_id}.jsonl")
-    payload = {**filter_details(details), "step_id": step_id, "observed_at": utc_now_pub()}
+    payload = {**filter_details(details), "step_id": step_id, "observed_at": utc_now_pub(),
+               "run_id": run_id, "attempt_id": attempt_id}
     try:
         with exclusive_file(path), path.open("a+b") as stream:
             separator = b""
@@ -323,8 +370,9 @@ def _read_checkpoints(path: Path) -> list[dict[str, Any]]:
                 try:
                     record = json.loads(line)
                     if isinstance(record, dict) and is_safe_ref(record.get("step_id")):
-                        events.append({**filter_details(record), "step_id": record["step_id"]})
-                except (UnicodeError, ValueError, RecursionError):
+                        coordinates = {key: record[key] for key in ("run_id", "attempt_id") if key in record}
+                        events.append({**filter_details(record), "step_id": record["step_id"], **coordinates})
+                except (UnicodeError, ValueError, TypeError, RecursionError):
                     log.warning("SID checkpoint could not be decoded", exc_info=True)
                     continue
     except FileNotFoundError:

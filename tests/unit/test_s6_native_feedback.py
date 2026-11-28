@@ -105,6 +105,65 @@ def test_owner_dual_sink_failure_warns_without_invalidating_last_wire_line(tmp_p
     assert not (tmp_path / "owner.sqlite").exists()
 
 
+@pytest.mark.parametrize("damage", ["directory", "torn", "wrong-scope"])
+def test_cold_read_keeps_original_checkpoint_when_run_receipt_is_unavailable(
+    tmp_path, offline, damage,
+):
+    run, attempt = "s6__native-log", "bad__input"
+    offline.update(RESEARCH_FEEDBACK_RUN_ID=run, RESEARCH_FEEDBACK_ATTEMPT_ID=attempt)
+    state = Path(offline["RESEARCH_FEEDBACK_STATE_ROOT"])
+    receipt = state / "runs" / f"{run}__{attempt}.json"
+    receipt.parent.mkdir(parents=True)
+    if damage == "directory":
+        receipt.mkdir()
+        original = receipt / "preserve.txt"
+        original.write_bytes(b"preserve")
+    elif damage == "torn":
+        original = receipt
+        original.write_bytes(b'{"run_id":')
+    else:
+        original = receipt
+        original.write_text(json.dumps({
+            "schema_version": "sid-run-receipt/1", "owner": "stockinfo-dl-simple",
+            "run_id": "different-run", "attempt_id": attempt,
+            "terminal": {"result": "completed", "exit_code": 0},
+        }), encoding="utf-8")
+    before = original.read_bytes()
+
+    blocked = Path(offline["RESEARCH_FEEDBACK_OUT"])
+    blocked.mkdir()
+    sentinel = blocked / "preserve.txt"
+    sentinel.write_bytes(b"public sink is unavailable")
+    config = tmp_path / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    refusal = native_run(
+        _entry("adapter", "discover", "--config", config), cwd=tmp_path, env=offline,
+        input=f'{{"private":"{SECRET}",'.encode(), capture_output=True, timeout=15,
+    )
+    assert refusal.returncode == 1 and not refusal.stdout
+    assert json.loads(refusal.stderr.splitlines()[-1])["error"]["code"] == "upstream_unavailable"
+    native_bytes = receipt.with_suffix(".jsonl").read_bytes()
+    assert b"JSONDecodeError" in native_bytes
+
+    cold = native_run(
+        _entry("feedback-publish", "reconcile", "--json"), cwd=tmp_path, env=offline,
+        capture_output=True, timeout=15,
+    )
+    assert cold.returncode == 0, cold.stderr
+    restored, = json.loads(cold.stdout)["receipts"]
+    assert (restored["run_id"], restored["attempt_id"]) == (run, attempt)
+    assert restored["receipt_state"] == "checkpoint_only" and restored["terminal"] is None
+    assert "started_at" not in restored
+    failures = [row for row in restored["checkpoints"] if row.get("executed_state") == "failed"]
+    cause, = failures
+    assert cause["stage"] == "payload" and cause["sent"] == "not_sent"
+    assert "JSONDecodeError" in cause["cause_types"]
+    assert SECRET.encode() not in cold.stdout
+    assert original.read_bytes() == before
+    assert receipt.with_suffix(".jsonl").read_bytes() == native_bytes
+    assert list(blocked.iterdir()) == [sentinel]
+
+
 @pytest.fixture()
 def long_log_target(tmp_path):
     from src.feedback_files import native_path
