@@ -101,6 +101,30 @@ def runs_dir(root: Path | None = None) -> Path:
     return state_root(root) / "runs"
 
 
+def _run_key(run_id: str, attempt_id: str) -> str:
+    # The ordered pair matters even when caller IDs include double underscores,
+    # mixed case, or characters unsafe in Windows filenames.
+    return "run-v2-" + digest([run_id, attempt_id])
+
+
+def _canonical_run_path(root: Path | None, run_id: str, attempt_id: str) -> Path:
+    return native_path(runs_dir(root) / (_run_key(run_id, attempt_id) + ".json"))
+
+
+def _run_write_path(root: Path | None, run_id: str, attempt_id: str) -> Path:
+    current = _canonical_run_path(root, run_id, attempt_id)
+    if current.exists() or current.with_suffix(".jsonl").exists():
+        return current
+    if os.name == "nt" and (":" in run_id or ":" in attempt_id):
+        return current
+    legacy = current.with_name(f"{run_id}__{attempt_id}.json")
+    header = _read_receipt_header(legacy)
+    if header is not None and _run_scope(header, legacy) == (run_id, attempt_id):
+        # Continue the existing owned pair without moving its original receipt.
+        return legacy
+    return current
+
+
 def deliveries_dir(root: Path | None = None) -> Path:
     return state_root(root) / "deliveries"
 
@@ -217,10 +241,12 @@ def write_startup_receipt(
     if not (is_safe_ref(run_id) and is_safe_ref(attempt_id)):
         return False
     try:
-        path = native_path(runs_dir(root) / f"{run_id}__{attempt_id}.json")
         with exclusive_file(state_root(root) / "run-receipts"):
+            path = _run_write_path(root, run_id, attempt_id)
             if path.exists():
-                return True  # a started receipt is never rewritten
+                saved = _read_receipt_header(path)
+                # An existing receipt is never rewritten by startup.
+                return saved is not None and _run_scope(saved, path) == (run_id, attempt_id)
             payload = {
                 "schema_version": RECEIPT_SCHEMA,
                 "owner": OWNER,
@@ -252,11 +278,13 @@ def finish_receipt(
     if not (is_safe_ref(run_id) and is_safe_ref(attempt_id)):
         return False
     try:
-        path = native_path(runs_dir(root) / f"{run_id}__{attempt_id}.json")
         with exclusive_file(state_root(root) / "run-receipts"):
+            path = _run_write_path(root, run_id, attempt_id)
             if path.exists():
-                saved = json.loads(path.read_text(encoding="utf-8"))
-                if saved.get("terminal") is not None:
+                saved = _read_receipt_header(path)
+                if saved is None or _run_scope(saved, path) != (run_id, attempt_id):
+                    return False
+                if saved["terminal"] is not None:
                     return True
                 payload = {**saved, "terminal": dict(terminal), "finished_at": utc_now_pub()}
             else:
@@ -277,7 +305,9 @@ def finish_receipt(
 
 def _run_scope(record: dict, path: Path) -> tuple[str, str] | None:
     run_id, attempt_id = record.get("run_id"), record.get("attempt_id")
-    if is_safe_ref(run_id) and is_safe_ref(attempt_id) and path.stem == f"{run_id}__{attempt_id}":
+    if not is_safe_ref(run_id) or not is_safe_ref(attempt_id):
+        return None
+    if path.stem in {_run_key(run_id, attempt_id), f"{run_id}__{attempt_id}"}:
         return run_id, attempt_id
     return None
 
@@ -342,7 +372,7 @@ def write_checkpoint(
     """Record one already-known step before optional observation delivery."""
     if not all(is_safe_ref(item) for item in (run_id, attempt_id, step_id)):
         return False
-    path = native_path(runs_dir(root) / f"{run_id}__{attempt_id}.jsonl")
+    path = _run_write_path(root, run_id, attempt_id).with_suffix(".jsonl")
     payload = {**filter_details(details), "step_id": step_id, "observed_at": utc_now_pub(),
                "run_id": run_id, "attempt_id": attempt_id}
     try:

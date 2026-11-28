@@ -322,7 +322,9 @@ def test_artifact_discover_and_fetch_work_from_an_empty_cwd(
                 identities = {(item["run_id"], item["attempt_id"]) for item in events}
                 (run_id, attempt_id), = identities
                 assert run_id.startswith("sid-run-") and attempt_id.startswith("try-")
-                saved = json.loads((state / "runs" / f"{run_id}__{attempt_id}.json").read_bytes())
+                from src.feedback_publish import _canonical_run_path
+
+                saved = json.loads(_canonical_run_path(state, run_id, attempt_id).read_bytes())
                 assert saved["run_id"] == run_id and saved["attempt_id"] == attempt_id
     elif feedback_mode == "default":
         assert not discover_out.exists() and not fetch_out.exists()

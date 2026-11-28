@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
+from src.feedback_publish import _canonical_run_path
 from tests.native_process_fixture import native_run, native_start
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -105,6 +106,55 @@ def test_owner_dual_sink_failure_warns_without_invalidating_last_wire_line(tmp_p
     assert not (tmp_path / "owner.sqlite").exists()
 
 
+@pytest.mark.parametrize("legacy_started", [False, True])
+def test_distinct_sid_runs_with_same_legacy_filename_keep_separate_evidence(tmp_path, offline, legacy_started):
+    config = tmp_path / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    cases = (
+        (("a__b", "c"), b"{", "payload", "JSONDecodeError"),
+        (("a", "b__c"), b"{}", "request", "ValueError"),
+    )
+    state = Path(offline["RESEARCH_FEEDBACK_STATE_ROOT"])
+    if legacy_started:
+        legacy = state / "runs" / "a__b__c.json"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text(json.dumps({
+            "schema_version": "sid-run-receipt/1", "owner": "stockinfo-dl-simple",
+            "run_id": "a__b", "attempt_id": "c", "terminal": None,
+            "started_at": "2026-11-27T10:00:00+00:00",
+        }), encoding="utf-8")
+        legacy.with_suffix(".jsonl").write_bytes(b'{"step_id":"legacy-checkpoint","sent":"not_sent"}\n')
+    for (run, attempt), body, _, _ in cases:
+        env = {**offline, "RESEARCH_FEEDBACK_RUN_ID": run, "RESEARCH_FEEDBACK_ATTEMPT_ID": attempt}
+        refusal = native_run(
+            _entry("adapter", "discover", "--config", config), cwd=tmp_path, env=env,
+            input=body, capture_output=True, timeout=15,
+        )
+        assert refusal.returncode == 1 and not refusal.stdout
+        assert json.loads(refusal.stderr.splitlines()[-1])["error"]["code"]
+
+    cold = native_run(
+        _entry("feedback-publish", "reconcile", "--json"), cwd=tmp_path, env=offline,
+        capture_output=True, timeout=15,
+    )
+    assert cold.returncode == 0, cold.stderr
+    restored = {(row["run_id"], row["attempt_id"]): row for row in json.loads(cold.stdout)["receipts"]}
+    assert set(restored) == {scope for scope, _, _, _ in cases}
+    for scope, _, stage, exception_type in cases:
+        row = restored[scope]
+        assert row["terminal"] == {"result": "failed", "exit_code": 1}
+        failure, = [item for item in row["checkpoints"] if item.get("executed_state") == "failed"]
+        assert failure["stage"] == stage and failure["sent"] == "not_sent"
+        assert exception_type in failure["cause_types"]
+    if legacy_started:
+        original = restored[("a__b", "c")]
+        assert original["started_at"] == "2026-11-27T10:00:00+00:00"
+        assert original["checkpoints"][0]["step_id"] == "legacy-checkpoint"
+        assert not _canonical_run_path(state, "a__b", "c").exists()
+    assert _canonical_run_path(state, "a", "b__c").is_file()
+    assert len(list((state / "runs").glob("*.json"))) == 2
+
+
 @pytest.mark.parametrize("damage", ["directory", "torn", "wrong-scope"])
 def test_cold_read_keeps_original_checkpoint_when_run_receipt_is_unavailable(
     tmp_path, offline, damage,
@@ -112,7 +162,7 @@ def test_cold_read_keeps_original_checkpoint_when_run_receipt_is_unavailable(
     run, attempt = "s6__native-log", "bad__input"
     offline.update(RESEARCH_FEEDBACK_RUN_ID=run, RESEARCH_FEEDBACK_ATTEMPT_ID=attempt)
     state = Path(offline["RESEARCH_FEEDBACK_STATE_ROOT"])
-    receipt = state / "runs" / f"{run}__{attempt}.json"
+    receipt = _canonical_run_path(state, run, attempt)
     receipt.parent.mkdir(parents=True)
     if damage == "directory":
         receipt.mkdir()
@@ -366,7 +416,7 @@ def test_force_stop_is_cold_readable_without_new_transport(tmp_path, offline, af
     config.write_text("{}", encoding="utf-8")
     stage = tmp_path / "stage"
     run_dir = tmp_path / "state" / "runs"
-    run_file = run_dir / "s6-native-log__bad-input.json"
+    run_file = _canonical_run_path(run_dir.parent, "s6-native-log", "bad-input")
     checkpoint_file = run_file.with_suffix(".jsonl")
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -499,7 +549,7 @@ def test_token_shaped_operation_identity_is_repeatable_and_cold_readable(tmp_pat
     config.write_text('{"logging":{"log_to_file":false}}', encoding="utf-8")
     adapter = _entry("adapter", "discover", "--config", config)
     state = tmp_path / "state"
-    receipt_path = state / "runs" / f"{run_id}__{attempt_id}.json"
+    receipt_path = _canonical_run_path(state, run_id, attempt_id)
     first_receipt = None
     for _ in range(2):
         failure = native_run(
@@ -689,7 +739,7 @@ def test_cli_refusal_redacts_entire_folded_auth_header(tmp_path, offline, entry,
     assert "run_id=s6-native-log" in log and "attempt_id=bad-input" in log
     assert "SystemExit" in log
     assert all(secret not in log for secret in (first, *folds))
-    receipt_file = state / "runs" / "s6-native-log__bad-input.json"
+    receipt_file = _canonical_run_path(state, "s6-native-log", "bad-input")
     receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
     assert receipt["entry"] == entry
     assert (receipt["run_id"], receipt["attempt_id"]) == ("s6-native-log", "bad-input")
