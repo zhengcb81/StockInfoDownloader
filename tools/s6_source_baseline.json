@@ -95,18 +95,6 @@
       "signal": "deferred-import:src.browser"
     },
     {
-      "count": 4,
-      "path": "src/feedback_owner.py",
-      "rule": "AT-07",
-      "signal": "literal-sql-outside-owner"
-    },
-    {
-      "count": 2,
-      "path": "src/feedback_owner.py",
-      "rule": "AT-07",
-      "signal": "sqlite-connection-outside-owner"
-    },
-    {
       "count": 1,
       "path": "main.py",
       "rule": "AT-08",

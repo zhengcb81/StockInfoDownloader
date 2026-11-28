@@ -14,6 +14,7 @@ def test_actual_sid_source_cannot_add_unreviewed_bypasses():
     result = native_run(
         [sys.executable, "-B", "-m", "tools.anti_trick_gate_spec",
          "scan", "--source", "src", "--source", "main.py",
+         "--storage", "src/feedback_action_ledger.py",
          "--machine-entry", "src/company_wiki_adapter_cli.py",
          "--machine-entry", "src/feedback_owner.py",
          "--machine-entry", "src/feedback_publish.py",

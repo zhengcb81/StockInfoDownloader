@@ -92,7 +92,7 @@ def request(kind, body, identity):
     )
 
 
-def cli(root, action, payload=None, *tail, lost_reply=False):
+def cli(root, action, payload=None, *tail, lost_reply=False, expected_exit=0):
     route = ["-c", LOSE_REPLY] if lost_reply else ["-m", "src.feedback_owner"]
     invocation = native_run(
         [
@@ -115,7 +115,11 @@ def cli(root, action, payload=None, *tail, lost_reply=False):
     if lost_reply:
         assert invocation.returncode == 37 and not invocation.stdout, invocation.stderr
         return
-    assert invocation.returncode == 0, invocation.stderr
+    assert invocation.returncode == expected_exit, (invocation.stdout, invocation.stderr)
+    if expected_exit == 2:
+        assert not invocation.stdout
+        assert json.loads(invocation.stderr) == {"error": "sid_feedback_action_rejected"}
+        return None
     return json.loads(invocation.stdout)
 
 
@@ -201,6 +205,40 @@ def issue_payload(root):
         key,
         request("triage", {"occurrence_id": key, "observation": entry}, [key]),
     )
+
+
+@pytest.mark.parametrize("route", ("get-action", "get-publication"))
+def test_native_action_reader_never_serves_a_foreign_retained_receipt(tmp_path, route):
+    original = producer(tmp_path, "legacy")
+    assert original.returncode == 0, original.stderr
+    _, _, triage = issue_payload(tmp_path)
+    selected = cli(tmp_path, "triage", triage)["result"]
+    issue, generation = selected["issue_ref"], selected["generation"]
+    repair = request("repair", {"issue_ref": issue, "generation": generation}, [issue, generation])
+    result = cli(tmp_path, "repair", repair)
+    key = repair["action_id"]
+    expected = cli(tmp_path, route, None, key)
+    assert expected
+    foreign_issue = issue + "-different"
+    foreign = request(
+        "repair", {"issue_ref": foreign_issue, "generation": generation},
+        [foreign_issue, generation],
+    )
+    foreign_key = foreign["action_id"]
+    assert foreign_key != key
+
+    ledger = tmp_path / "owner.sqlite"
+    with closing(sqlite3.connect(ledger)) as database, database:
+        stored, = database.execute("SELECT receipt FROM actions WHERE action_id=?", (key,)).fetchone()
+        reformatted = json.dumps(json.loads(stored), ensure_ascii=True, indent=2)
+        database.execute("UPDATE actions SET receipt=? WHERE action_id=?", (reformatted, key))
+        database.execute("INSERT INTO actions VALUES (?,?)", (foreign_key, stored))
+    frozen = ledger.read_bytes()
+    assert cli(tmp_path, route, None, key) == expected
+    cli(tmp_path, route, None, foreign_key, expected_exit=2)
+    assert cli(tmp_path, "repair", repair) == result
+    assert ledger.read_bytes() == frozen
+    assert (tmp_path / "calls").read_text().splitlines() == ["native-discovery"]
 
 
 def test_live_cli_captured_deviation_repairs_original_candidate_and_preserves_billing(
