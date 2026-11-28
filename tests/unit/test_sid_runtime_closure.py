@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from src.feedback_publish import read_receipts
 from tests.native_process_fixture import native_check_output, native_run, native_start
 
 
@@ -174,9 +175,15 @@ def test_adapter_has_an_original_run_before_it_waits_for_stdin(tmp_path):
     child = native_start(command, cwd=tmp_path, env=env, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        journal = tmp_path / "state" / "runs" / "sid-native__try-2.jsonl"
         deadline = time.monotonic() + 15
-        while "awaiting_input" not in (journal.read_text(encoding="utf-8") if journal.is_file() else ""):
+        while True:
+            receipts = read_receipts(tmp_path / "state")
+            if any(
+                (receipt["run_id"], receipt["attempt_id"]) == ("sid-native", "try-2")
+                and any(step.get("executed_state") == "awaiting_input" for step in receipt.get("checkpoints", []))
+                for receipt in receipts
+            ):
+                break
             assert child.poll() is None and time.monotonic() < deadline, "start receipt was missing while stdin waited"
             time.sleep(0.03)
     finally:
