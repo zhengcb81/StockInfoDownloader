@@ -27,14 +27,16 @@ no provider, browser or transport code.
 
 from __future__ import annotations
 
+from collections import defaultdict
 import json
+from math import isfinite
 import os
 from pathlib import Path
 from tempfile import gettempdir
 from typing import Any, Mapping
 import uuid
 
-from .feedback_candidate_capture import IDENTITY, digest
+from .feedback_candidate_capture import IDENTITY, canonical_bytes, digest
 from .feedback_files import atomic_text, exclusive_file, native_path
 from .feedback_observation import (
     ENV_ATTEMPT_ID,
@@ -328,41 +330,62 @@ def _read_receipt_header(path: Path) -> dict | None:
     return None
 
 
+def _receipt_view(
+    scope: tuple[str, str], headers: list[tuple[bool, dict]], checkpoints: list[dict],
+) -> dict:
+    if not headers:
+        run_id, attempt_id = scope
+        row = {"schema_version": RECEIPT_SCHEMA, "owner": OWNER,
+               "run_id": run_id, "attempt_id": attempt_id,
+               "terminal": None, "receipt_state": "checkpoint_only"}
+    else:
+        # The current key supplies presentation metadata. A terminal needs
+        # agreement across every available copy that actually recorded one.
+        row = dict(max(headers, key=lambda candidate: candidate[0])[1])
+        settled = [value for _, value in headers if value["terminal"] is not None]
+        if settled and any(value["terminal"] != settled[0]["terminal"] for value in settled):
+            row["terminal"] = None
+            row["receipt_state"] = "conflicting_terminal"
+            row.pop("finished_at", None)
+        elif settled and row["terminal"] is None:
+            row["terminal"] = settled[0]["terminal"]
+            if "finished_at" in settled[0]:
+                row["finished_at"] = settled[0]["finished_at"]
+    if checkpoints:
+        row["checkpoints"] = sorted(checkpoints, key=lambda event: event.get("observed_at", ""))
+    return row
+
+
 def read_receipts(root: Path | None = None) -> list[dict[str, Any]]:
     directory = native_path(runs_dir(root))
     paths = set(directory.glob("*.json"))
     paths.update(path.with_suffix(".json") for path in directory.glob("*.jsonl"))
-    rows = []
+    headers: dict[tuple[str, str], list[tuple[bool, dict]]] = defaultdict(list)
+    checkpoints: dict[tuple[str, str], dict[tuple[bytes, int], dict]] = defaultdict(dict)
     for path in sorted(paths):
         header = _read_receipt_header(path)
-        events = _read_checkpoints(path.with_suffix(".jsonl"))
-        scopes = [_run_scope(event, path) for event in events]
-        if header is not None:
-            scope = _run_scope(header, path)
-        else:
-            known_scopes = {scope for scope in scopes if scope is not None}
-            if len(known_scopes) != 1:
-                # An older unbound journal or an ambiguous stem cannot establish ownership.
+        header_scope = _run_scope(header, path) if header is not None else None
+        if header_scope is not None:
+            headers[header_scope].append((path.stem == _run_key(*header_scope), header))
+        occurrences: dict[tuple[tuple[str, str], bytes], int] = defaultdict(int)
+        for event in _read_checkpoints(path.with_suffix(".jsonl")):
+            if "run_id" in event or "attempt_id" in event:
+                scope = _run_scope(event, path)
+            else:
+                # A legacy step without coordinates requires its verified header.
+                scope = header_scope
+            if scope is None:
                 continue
-            scope, = known_scopes
-        checkpoints = [
-            {key: value for key, value in event.items() if key not in {"run_id", "attempt_id"}}
-            for event, event_scope in zip(events, scopes)
-            if event_scope == scope or (
-                header is not None and "run_id" not in event and "attempt_id" not in event
-            )
-        ]
-        if header is None:
-            run_id, attempt_id = scope
-            row = {"schema_version": RECEIPT_SCHEMA, "owner": OWNER,
-                   "run_id": run_id, "attempt_id": attempt_id,
-                   "terminal": None, "receipt_state": "checkpoint_only"}
-        else:
-            row = header
-        if checkpoints:
-            row["checkpoints"] = checkpoints
-        rows.append(row)
-    return rows
+            step = {key: value for key, value in event.items() if key not in {"run_id", "attempt_id"}}
+            identity = canonical_bytes(step)
+            counter = scope, identity
+            # Deduplicate an archived copy, preserving repeated steps in one journal.
+            checkpoints[scope].setdefault((identity, occurrences[counter]), step)
+            occurrences[counter] += 1
+    return [
+        _receipt_view(scope, headers[scope], list(checkpoints[scope].values()))
+        for scope in sorted(headers.keys() | checkpoints.keys())
+    ]
 
 
 def write_checkpoint(
@@ -390,6 +413,11 @@ def write_checkpoint(
         return False
 
 
+def _checkpoint_float(text: str) -> float | None:
+    value = float(text)
+    return value if isfinite(value) else None
+
+
 def _read_checkpoints(path: Path) -> list[dict[str, Any]]:
     events = []
     try:
@@ -398,7 +426,8 @@ def _read_checkpoints(path: Path) -> list[dict[str, Any]]:
                 if not line.endswith(b"\n"):
                     break
                 try:
-                    record = json.loads(line)
+                    # Older optional measurements may contain a nonfinite sentinel.
+                    record = json.loads(line, parse_constant=lambda _: None, parse_float=_checkpoint_float)
                     if isinstance(record, dict) and is_safe_ref(record.get("step_id")):
                         coordinates = {key: record[key] for key in ("run_id", "attempt_id") if key in record}
                         events.append({**filter_details(record), "step_id": record["step_id"], **coordinates})

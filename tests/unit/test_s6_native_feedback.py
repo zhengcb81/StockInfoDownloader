@@ -155,6 +155,101 @@ def test_distinct_sid_runs_with_same_legacy_filename_keep_separate_evidence(tmp_
     assert len(list((state / "runs").glob("*.json"))) == 2
 
 
+@pytest.mark.parametrize("header", ["absent", "present"])
+def test_collided_legacy_log_keeps_each_explicit_owner_without_guessing(
+    tmp_path, offline, header,
+):
+    from src.feedback_publish import finish_receipt, write_checkpoint, write_startup_receipt
+
+    state = Path(offline["RESEARCH_FEEDBACK_STATE_ROOT"])
+    legacy = state / "runs" / "a__b__c.json"
+    scopes = (("a__b", "c"), ("a", "b__c"))
+    originals = []
+    for scope, cause in zip(scopes, ("JSONDecodeError", "ValueError")):
+        assert write_startup_receipt(*scope, root=state)
+        assert write_checkpoint(*scope, "failed-input", {
+            "stage": "payload", "sent": "not_sent", "cause_types": [cause],
+        }, root=state)
+        assert finish_receipt(*scope, {"result": "failed", "exit_code": 1}, root=state)
+        originals.append(_canonical_run_path(state, *scope))
+    optional_corruption = (
+        b'{"step_id":"valid-step","run_id":"a","attempt_id":"b__c","sent":"not_sent",'
+        b'"budget_usage":{"elapsed_seconds":NaN,"response_bytes_used":1e999}}\n'
+    )
+    archived = (b'{"step_id":"unlabeled-legacy","sent":"not_sent"}\n'
+                + b"".join(path.with_suffix(".jsonl").read_bytes() for path in originals)
+                + optional_corruption)
+    if header == "present":
+        legacy.write_bytes(originals[0].read_bytes())
+    for path in originals:
+        path.unlink()
+        path.with_suffix(".jsonl").unlink()
+    legacy.with_suffix(".jsonl").write_bytes(archived)
+    before = {path: path.read_bytes() for path in legacy.parent.iterdir() if path.is_file()}
+
+    reply = native_run(
+        _entry("feedback-publish", "reconcile", "--json"), cwd=tmp_path, env=offline,
+        capture_output=True, timeout=15,
+    )
+    assert reply.returncode == 0, reply.stderr
+    rows = {(row["run_id"], row["attempt_id"]): row for row in json.loads(reply.stdout)["receipts"]}
+    assert set(rows) == set(scopes)
+    assert rows[scopes[0]]["terminal"] == (
+        {"result": "failed", "exit_code": 1} if header == "present" else None
+    )
+    assert rows[scopes[1]]["terminal"] is None
+    assert {"step_id": "valid-step", "sent": "not_sent"} in rows[scopes[1]]["checkpoints"]
+    for index, cause in enumerate(("JSONDecodeError", "ValueError")):
+        steps = rows[scopes[index]]["checkpoints"]
+        assert [step["cause_types"] for step in steps if step["step_id"] == "failed-input"] == [[cause]]
+        assert any(step["step_id"] == "unlabeled-legacy" for step in steps) == (
+            header == "present" and index == 0
+        )
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize("archived_terminal", ["absent", "same", "conflicting"])
+def test_cold_read_combines_native_archives_under_one_original_sid_scope(
+    tmp_path, offline, archived_terminal,
+):
+    from src.feedback_publish import finish_receipt, write_checkpoint, write_startup_receipt
+
+    state = Path(offline["RESEARCH_FEEDBACK_STATE_ROOT"])
+    scope = ("same__historical-run", "attempt")
+    assert write_startup_receipt(*scope, root=state)
+    assert write_checkpoint(*scope, "first-failure", {
+        "sent": "not_sent", "cause_types": ["JSONDecodeError"],
+    }, root=state)
+    assert finish_receipt(*scope, {"result": "failed", "exit_code": 1}, root=state)
+    current = _canonical_run_path(state, *scope)
+    legacy = current.with_name("__".join(scope) + ".json")
+    archive = current.with_suffix(".jsonl").read_bytes()
+    legacy.with_suffix(".jsonl").write_bytes(archive)
+    assert write_checkpoint(*scope, "other-stage", {"sent": "not_sent"}, root=state)
+    if archived_terminal != "absent":
+        older = json.loads(current.read_bytes())
+        if archived_terminal == "conflicting":
+            older["terminal"] = {"result": "completed", "exit_code": 0}
+        legacy.write_text(json.dumps(older), encoding="utf-8")
+    before = {path: path.read_bytes() for path in current.parent.iterdir() if path.is_file()}
+
+    reply = native_run(
+        _entry("feedback-publish", "reconcile", "--json"), cwd=tmp_path, env=offline,
+        capture_output=True, timeout=15,
+    )
+    assert reply.returncode == 0, reply.stderr
+    row, = json.loads(reply.stdout)["receipts"]
+    assert (row["run_id"], row["attempt_id"]) == scope
+    assert [event["step_id"] for event in row["checkpoints"]] == ["first-failure", "other-stage"]
+    if archived_terminal == "conflicting":
+        assert row["terminal"] is None and row["receipt_state"] == "conflicting_terminal"
+        assert "finished_at" not in row
+    else:
+        assert row["terminal"] == {"result": "failed", "exit_code": 1}
+        assert "receipt_state" not in row
+    assert {path: path.read_bytes() for path in before} == before
+
+
 @pytest.mark.parametrize("damage", ["directory", "torn", "wrong-scope"])
 def test_cold_read_keeps_original_checkpoint_when_run_receipt_is_unavailable(
     tmp_path, offline, damage,
