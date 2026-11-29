@@ -10,4 +10,4 @@
 - 本机的 Windows owner 全组耗时 697.85 秒。单独验证引用工具后再按实际节点收据做覆盖比较。Linux 使用三个分隔的原生临时 Git 工区运行同一声明的全量选择，避免挂载盘读取与单次中断丢掉整个组的执行收据。
 - Windows 覆盖比较通过，实际 614 个选定节点，零遗漏。收据 `C:/Temp/s6a/s49-win-exact-evidence/`，其中 owner 588 项、引用工具 26 项。Windows 对最终候选的无浏览器安装测试也单独通过。
 - Linux 三个原生 Git 工区和单独引用工具的执行收据覆盖全部 608 个选定节点，所有分片通过。覆盖比较无问题，见 `C:/Temp/s6a/s49-linux-final-evidence/`。本地归档缺少 Git 元数据所触发的那条既有路径检查已在真实临时 Git 工区通过。
-- 实现提交 `51a43770e2d51482e424ce95aaa983e40afd8e33`。源码检查 `C:/Temp/s6a/s49-final-architecture.json`，最终实体 wheel 收据已记录两次输入失败的同一原运行号以及提供方尝试为零。候选交 ROOT 独审、并线和核对远端 CI。
+- 实现提交 `51a43770e2d51482e424ce95aaa983e40afd8e33`。源码检查 `C:/Temp/s6a/s49-final-architecture.json`，最终实体 wheel 收据已记录两次输入失败的同一原运行号以及提供方尝试为零。总控独立核对唯一源包、三个命令、原作用恢复和有限请求口。精确源码的托管 Windows/Linux 及真实 wheel 均通过。已快进远端 `v2-clean-rewrite` 到 `fa2bf873e0efdc049638d39f7e76cb245a0796c7` 并读回。 [同版 CI](https://github.com/zhengcb81/StockInfoDownloader/actions/runs/46261637445)。

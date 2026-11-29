@@ -10,4 +10,4 @@
 
 ## 当前交接
 
-A/B/C 的本地验收已完成，详见 [progress.md](progress.md)。总控复核提交和实际收据后决定并线与发布。
+A/B/C 本地验收、独立复核、同版双平台托管和实际安装均通过，源码已并入远端 `v2-clean-rewrite`。当前版本和验收记录见 [progress.md](progress.md)。
