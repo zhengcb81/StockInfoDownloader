@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from src.feedback_publish import read_receipts
+from src.stockinfo_dl.feedback.feedback_publish import read_receipts
 from tests.native_process_fixture import native_check_output, native_run, native_start
 
 
@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, sys.argv[1])
 scenario = sys.argv[2]
-import main
+from src.stockinfo_dl.cli import batch_cli as main
 from src import constants as C
 from src.browser import PlaywrightBrowser
 from src.downloader import StockDownloader
@@ -261,7 +261,8 @@ from src.company_wiki_adapter_cli import main
 def post(self, body, *, budget):
     assert b"pageNum=1" in body
     return {"totalRecordNum": 0, "announcements": [], "hasMore": False, "totalpages": 0}
-CninfoAnnouncementClient._post_json = post
+from src.stockinfo_dl.adapters.cninfo_http import CninfoHttpTransport
+CninfoHttpTransport.post_json = post
 raise SystemExit(main(["discover", "--config", sys.argv[1]]))
 """
     payload = {
@@ -292,8 +293,8 @@ def test_browser_document_transport_uses_its_own_page_and_does_not_retry_a_confi
     from contextlib import contextmanager
     from types import SimpleNamespace
 
-    from src import constants as C
-    from src.browser import PlaywrightBrowser
+    from src.stockinfo_dl.domain import constants as C
+    from src.stockinfo_dl.adapters.browser import PlaywrightBrowser
 
     calls = []
 

@@ -105,7 +105,7 @@ def _payload(**candidate_overrides) -> dict:
 
 def _run_fetch(monkeypatch, tmp_path: Path, payload: dict):
     """Invoke the literal CLI entry point; return (code, stdout, stderr)."""
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     staging = tmp_path / "staging"
     config = _config(tmp_path)
@@ -240,9 +240,9 @@ def test_failure_without_a_budget_does_not_invent_usage(monkeypatch, tmp_path):
 
 
 def test_adapter_preserves_the_upstream_error_identity(monkeypatch, tmp_path):
-    from src.company_wiki_adapter import AdapterError, DisclosureCandidate
-    from src.cninfo_api import CninfoAnnouncementClient
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, DisclosureCandidate
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
 
     adapter = StockInfoCompanyWikiAdapter(
         None, cninfo_client=CninfoAnnouncementClient()
@@ -261,12 +261,8 @@ def test_adapter_preserves_the_upstream_error_identity(monkeypatch, tmp_path):
 
 
 def test_adapter_preserves_retryable_transport_identity(monkeypatch, tmp_path):
-    from src.company_wiki_adapter import (
-        AdapterError,
-        DisclosureCandidate,
-        StockInfoCompanyWikiAdapter,
-    )
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, DisclosureCandidate, StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     def raise_timeout(*_args, **_kwargs):
         raise TimeoutError("timed out")
@@ -288,7 +284,7 @@ def test_failure_document_is_the_last_stderr_line_even_after_cleanup_logs(
     monkeypatch, tmp_path
 ):
     """Cleanup runs before the failure document is written."""
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     class _LoggingDownloader:
         @staticmethod

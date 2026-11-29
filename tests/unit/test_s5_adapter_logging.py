@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from tests.native_process_fixture import native_run
-from src.logger import setup_logger
+from src.stockinfo_dl.observability.logger import setup_logger
 
 
 ROOT = Path(__file__).resolve().parents[2]

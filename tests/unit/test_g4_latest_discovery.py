@@ -20,6 +20,7 @@ HTTP is replaced only at ``urllib.request.urlopen``; the real
 
 from __future__ import annotations
 
+from src.stockinfo_dl.domain.cninfo_records import parse_announcement
 import datetime as _dt
 import io
 import json
@@ -29,8 +30,8 @@ from urllib.parse import parse_qs, quote
 
 import pytest
 
-from src.cninfo_api import CninfoAnnouncement, CninfoAnnouncementClient, CninfoApiError
-from src.transport_states import LoadState
+from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncement, CninfoAnnouncementClient, CninfoApiError
+from src.stockinfo_dl.domain.transport_states import LoadState
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "g4_latest"
 SEC = "600000"
@@ -166,13 +167,13 @@ class _StubDownloader:
 
 
 def _adapter(client) -> Any:
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
 
     return StockInfoCompanyWikiAdapter(_StubDownloader(), cninfo_client=client)
 
 
 def _request(**overrides):
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     base: dict[str, Any] = dict(
         stock_code=SEC,
@@ -189,7 +190,7 @@ def _request(**overrides):
 
 
 def _budget(byte_limit: int, seconds: float = 10.0):
-    from src.acquisition_budget import ProviderAcquisitionBudget
+    from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
 
     return ProviderAcquisitionBudget(
         max_response_bytes=byte_limit,
@@ -199,7 +200,7 @@ def _budget(byte_limit: int, seconds: float = 10.0):
 
 
 def _cli_invoke(monkeypatch, payload, *, argv=("discover",)):
-    import src.company_wiki_adapter_cli as cli
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
 
     stdout = io.StringIO()
     stderr = io.StringIO()
@@ -245,7 +246,7 @@ def test_latest_request_accepts_null_fiscal_year():
 
 
 def test_latest_request_keeps_positional_exact_shape():
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     request = AdapterDiscoveryRequest("600000", NAME, "annual_report", 2024)
     assert request.mode == "exact"
@@ -253,7 +254,7 @@ def test_latest_request_keeps_positional_exact_shape():
 
 
 def test_legacy_request_without_mode_is_exact():
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     request = AdapterDiscoveryRequest(
         stock_code=SEC,
@@ -266,7 +267,7 @@ def test_legacy_request_without_mode_is_exact():
 
 
 def test_exact_mode_still_rejects_non_integer_fiscal_year():
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     with pytest.raises(TypeError):
         AdapterDiscoveryRequest(
@@ -278,7 +279,7 @@ def test_exact_mode_still_rejects_non_integer_fiscal_year():
 
 
 def test_exact_mode_still_requires_fiscal_year():
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     with pytest.raises((TypeError, ValueError)):
         AdapterDiscoveryRequest(
@@ -290,7 +291,7 @@ def test_exact_mode_still_requires_fiscal_year():
 
 
 def test_unknown_mode_is_rejected_never_silently_exact():
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     with pytest.raises(ValueError, match="mode"):
         AdapterDiscoveryRequest(
@@ -337,7 +338,7 @@ def test_period_hint_is_normalized_for_comparison():
 
 
 def test_cli_rejects_bad_latest_request_before_building_provider(monkeypatch):
-    import src.company_wiki_adapter_cli as cli
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
 
     monkeypatch.setattr(
         cli, "_build_adapter", lambda _config: pytest.fail("provider must not be built")
@@ -361,7 +362,7 @@ def test_cli_rejects_bad_latest_request_before_building_provider(monkeypatch):
 
 
 def test_cli_rejects_unknown_mode_before_building_provider(monkeypatch):
-    import src.company_wiki_adapter_cli as cli
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
 
     monkeypatch.setattr(
         cli, "_build_adapter", lambda _config: pytest.fail("provider must not be built")
@@ -382,7 +383,7 @@ def test_cli_rejects_unknown_mode_before_building_provider(monkeypatch):
 
 
 def test_cli_rejects_exact_request_without_integer_year_before_provider(monkeypatch):
-    import src.company_wiki_adapter_cli as cli
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
 
     monkeypatch.setattr(
         cli, "_build_adapter", lambda _config: pytest.fail("provider must not be built")
@@ -396,7 +397,7 @@ def test_cli_rejects_exact_request_without_integer_year_before_provider(monkeypa
 
 
 def test_cli_latest_null_year_reaches_adapter_with_latest_request(monkeypatch):
-    import src.company_wiki_adapter_cli as cli
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
 
     seen = {}
 
@@ -480,7 +481,7 @@ def test_exact_window_is_unchanged(monkeypatch):
 def test_request_body_for_exact_still_matches_captured_params():
     import urllib.parse
 
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     fixture = json.loads(
         (
@@ -645,7 +646,7 @@ def test_latest_honours_explicit_period_hint():
 
 
 def test_latest_drops_mismatched_security():
-    from src.company_wiki_adapter import AdapterError
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
 
     client = _FakeClient(
         records=[
@@ -663,7 +664,7 @@ def test_latest_drops_mismatched_security():
 
 
 def test_latest_drops_record_without_transport_target():
-    from src.company_wiki_adapter import AdapterError
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
 
     client = _FakeClient(
         records=[
@@ -681,7 +682,7 @@ def test_latest_drops_record_without_transport_target():
 
 
 def test_latest_drops_empty_title_record():
-    from src.company_wiki_adapter import AdapterError
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
 
     client = _FakeClient(
         records=[_announce(announcement_id="900009003", title="   ", ms=1742472000000)]
@@ -726,7 +727,7 @@ def test_conflicting_duplicate_announcement_id_fails_instead_of_overwriting():
             ),
         ]
     )
-    from src.company_wiki_adapter import AdapterError
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
 
     with pytest.raises(AdapterError, match="900001001"):
         _adapter(client).discover(_request())
@@ -768,7 +769,7 @@ def test_announcement_time_uses_china_disclosure_date():
         "secCode": SEC,
         "adjunctUrl": "finalpage/2026-06-01/900009012.PDF",
     }
-    parsed = client._parse_announcement(raw, stock_code=SEC)
+    parsed = parse_announcement(raw, stock_code=SEC)
     assert parsed is not None
     assert parsed.filing_date == "2026-06-01"
 
@@ -783,7 +784,7 @@ def test_exact_mode_keeps_year_filter_and_returns_empty_list_for_other_year():
             )
         ]
     )
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     request = AdapterDiscoveryRequest(
         stock_code=SEC,
@@ -810,7 +811,7 @@ def test_exact_mode_still_excludes_summary_companion():
             ),
         ]
     )
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     request = AdapterDiscoveryRequest(
         stock_code=SEC,
@@ -885,7 +886,7 @@ def test_complete_window_without_valid_candidate_raises_bounded_discovery_empty(
     transport = _PageTransport(label="all_future")
     monkeypatch.setattr("urllib.request.urlopen", transport)
 
-    from src.company_wiki_adapter import AdapterError
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
 
     with pytest.raises(AdapterError, match="bounded_discovery_empty") as exc_info:
         _adapter(CninfoAnnouncementClient()).discover(_request(as_of_date="2026-06-01"))
@@ -920,7 +921,7 @@ def test_shared_budget_stops_before_the_next_page_request(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", transport)
     budget = _budget(len(json.dumps(transport.pages["1"]).encode("utf-8")))
 
-    from src.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
 
     with pytest.raises(AcquisitionBudgetExceeded):
         _adapter(CninfoAnnouncementClient()).discover(
@@ -957,7 +958,7 @@ def test_bounded_read_never_requests_unbounded_chunks(monkeypatch):
 
 
 def test_adapter_error_carries_typed_code_and_retryable():
-    from src.company_wiki_adapter import AdapterError
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
 
     client = _FakeClient(
         raise_exc=CninfoApiError(
@@ -973,8 +974,8 @@ def test_adapter_error_carries_typed_code_and_retryable():
 
 
 def test_cli_reports_discovery_incomplete_without_stdout_json(monkeypatch):
-    import src.company_wiki_adapter_cli as cli
-    from src.company_wiki_adapter import AdapterError
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
 
     class _Broken:
         def __init__(self):
@@ -1006,7 +1007,7 @@ def test_cli_reports_discovery_incomplete_without_stdout_json(monkeypatch):
 
 
 def test_adapter_version_is_1_3_0():
-    from src.company_wiki_adapter import ADAPTER_NAME, ADAPTER_VERSION
+    from src.stockinfo_dl.adapters.company_wiki_adapter import ADAPTER_NAME, ADAPTER_VERSION
 
     assert ADAPTER_NAME == "stockinfo-cninfo"
     assert ADAPTER_VERSION == "1.3.0"

@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 import sys
 from src.cninfo_api import CninfoAnnouncementClient
+from src.stockinfo_dl.adapters.cninfo_http import CninfoHttpTransport
 from src.company_wiki_adapter import DisclosureCandidate
 from src.company_wiki_adapter_cli import main
 fixture = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -41,7 +42,7 @@ def without_security_id(candidate):
     value.pop("security_id", None)
     return value
 original = DisclosureCandidate.to_dict
-with patch.object(CninfoAnnouncementClient, "_post_json", offline):
+with patch.object(CninfoHttpTransport, "post_json", offline):
     if sys.argv[3] in {"legacy", "multiple"}:
         with patch.object(DisclosureCandidate, "to_dict", without_security_id):
             raise SystemExit(main(["discover", "--config", sys.argv[4]]))
@@ -50,7 +51,7 @@ with patch.object(CninfoAnnouncementClient, "_post_json", offline):
 LOSE_REPLY = """
 import os
 import sys
-from src import feedback_owner
+from src.stockinfo_dl.cli import feedback_owner
 feedback_owner.print = lambda *_: os._exit(37)
 raise SystemExit(feedback_owner.main(sys.argv[1:]))
 """
@@ -365,7 +366,7 @@ def test_candidate_evidence_cannot_be_swapped(tmp_path, failure):
     [("transport_url", "?opaque=placeholder"), ("source_url", "&opaque=")],
 )
 def test_capture_skips_opaque_url_queries(tmp_path, field, suffix):
-    from src.feedback_candidate_capture import capture_missing_identity
+    from src.stockinfo_dl.feedback.feedback_candidate_capture import capture_missing_identity
 
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     old = fixture["legacy_claim_verified"]

@@ -4,8 +4,8 @@ import tempfile
 
 import pytest
 
-from src.exceptions import MappingError
-from src.storage import JsonStorage
+from src.stockinfo_dl.domain.exceptions import MappingError
+from src.stockinfo_dl.adapters.storage import JsonStorage
 
 
 class TestJsonStorage:

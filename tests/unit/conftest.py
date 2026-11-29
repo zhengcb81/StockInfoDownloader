@@ -18,5 +18,5 @@ class AcquisitionTestClock:
 @pytest.fixture
 def acquisition_clock(monkeypatch):
     clock = AcquisitionTestClock()
-    monkeypatch.setattr("src.acquisition_budget.time", clock)
+    monkeypatch.setattr("src.stockinfo_dl.ports.acquisition_budget.time", clock)
     return clock

@@ -7,7 +7,8 @@ import re
 
 import pytest
 
-from src.orgid import OrgIdCrawler
+from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+from src.stockinfo_dl.adapters.orgid import OrgIdCrawler
 
 
 # Known stock_code → org_id pairs (verified against real API)
@@ -29,56 +30,56 @@ def _make_crawler() -> OrgIdCrawler:
 
 @pytest.mark.live
 class TestOrgIdApiResolution:
-    """Tests for _query_api method using real HTTP requests."""
+    """Tests for the published CNINFO identity lookup using real HTTP requests."""
 
     def test_resolve_szse_main_board(self):
         """深市主板 — 000651 格力电器"""
-        crawler = _make_crawler()
-        result = crawler._query_api("000651")
+        client = CninfoAnnouncementClient()
+        result = client.resolve_org_id("000651")
         assert result == KNOWN_PAIRS["000651"]
 
     def test_resolve_szse_small_board(self):
         """中小板 — 002415 海康威视"""
-        crawler = _make_crawler()
-        result = crawler._query_api("002415")
+        client = CninfoAnnouncementClient()
+        result = client.resolve_org_id("002415")
         assert result == KNOWN_PAIRS["002415"]
 
     def test_resolve_szse_chinext(self):
         """创业板 — 300750 宁德时代"""
-        crawler = _make_crawler()
-        result = crawler._query_api("300750")
+        client = CninfoAnnouncementClient()
+        result = client.resolve_org_id("300750")
         assert result == KNOWN_PAIRS["300750"]
 
     def test_resolve_sh_main_board(self):
         """上交所 — 601318 中国平安"""
-        crawler = _make_crawler()
-        result = crawler._query_api("601318")
+        client = CninfoAnnouncementClient()
+        result = client.resolve_org_id("601318")
         assert result == KNOWN_PAIRS["601318"]
 
     def test_resolve_sse_tech(self):
         """科创板 — 688981 中芯国际"""
-        crawler = _make_crawler()
-        result = crawler._query_api("688981")
+        client = CninfoAnnouncementClient()
+        result = client.resolve_org_id("688981")
         assert result == KNOWN_PAIRS["688981"]
 
     def test_resolve_bse(self):
         """北交所 — 872808 曙光数创, API 通常无法搜索到"""
-        crawler = _make_crawler()
-        result = crawler._query_api("872808")
+        client = CninfoAnnouncementClient()
+        result = client.resolve_org_id("872808")
         # BSE stocks are not indexed by this API; expect None
         assert result is None
 
     def test_invalid_code_returns_none(self):
         """无效代码应返回 None"""
-        crawler = _make_crawler()
-        assert crawler._query_api("000000") is None
+        client = CninfoAnnouncementClient()
+        assert client.resolve_org_id("000000") is None
 
     def test_org_id_format_valid(self):
         """验证返回的 org_id 格式：纯数字 / gssz 前缀 / gshk 前缀 / GD 前缀"""
         valid_pattern = re.compile(r"^(gssz|gshk)\d+$|^\d+$|^GD\d+$")
-        crawler = _make_crawler()
+        client = CninfoAnnouncementClient()
         for code, expected_org_id in KNOWN_PAIRS.items():
-            result = crawler._query_api(code)
+            result = client.resolve_org_id(code)
             assert result is not None, f"API returned None for {code}"
             assert valid_pattern.match(result), (
                 f"org_id '{result}' for {code} doesn't match expected format"

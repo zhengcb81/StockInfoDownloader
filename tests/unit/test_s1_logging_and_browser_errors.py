@@ -6,8 +6,8 @@ import logging
 
 import pytest
 
-from src import logger as logger_module
-from src.browser import BrowserError, PlaywrightBrowser
+from src.stockinfo_dl.observability import logger as logger_module
+from src.stockinfo_dl.adapters.browser import BrowserError, PlaywrightBrowser
 
 
 def test_setup_logger_activates_file_handler_after_default_import(tmp_path):

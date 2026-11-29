@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockinfo-dl-simple"
+version = "2.0.0"
+description = "CNINFO announcements, bounded filing downloads, and recoverable operations"
+requires-python = ">=3.10"
+dependencies = ["requests>=2.28"]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.40"]
+
+[project.scripts]
+sid-batch = "stockinfo_dl.cli.batch_cli:main"
+sid-cwp-adapter = "stockinfo_dl.cli.company_wiki_adapter_cli:main"
+sid-feedback-owner = "stockinfo_dl.cli.feedback_owner:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["stockinfo_dl*"]

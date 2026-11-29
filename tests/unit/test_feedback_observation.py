@@ -31,10 +31,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src import company_wiki_adapter_cli as cli
-from src import constants as C
-from src import feedback_observation as fb
-from src.acquisition_budget import AcquisitionBudgetExceeded
+from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
+from src.stockinfo_dl.domain import constants as C
+from src.stockinfo_dl.feedback import feedback_observation as fb
+from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
 
 FIXTURE = (
     Path(__file__).resolve().parents[1]
@@ -197,7 +197,7 @@ def _announcement(row):
     import datetime as dt
     from urllib.parse import quote
 
-    from src.cninfo_api import CninfoAnnouncement
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncement
 
     moment = dt.datetime.fromtimestamp(
         row["announcementTime"] / 1000.0, tz=dt.timezone(dt.timedelta(hours=8))
@@ -224,7 +224,7 @@ def _announcement(row):
 @pytest.mark.parametrize("mode", ["exact", "latest_as_of"])
 def test_real_adapter_keeps_only_the_verified_row_and_does_not_accuse_rejects(mode):
     """The exact/latest discovery path filters unproven rows and observes them."""
-    from src.company_wiki_adapter import AdapterDiscoveryRequest, StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest, StockInfoCompanyWikiAdapter
 
     rows = [_announcement(row) for row in _fixture()["announcements"]]
 

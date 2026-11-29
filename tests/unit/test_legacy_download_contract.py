@@ -31,10 +31,10 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
-from src import constants as C
+from src.stockinfo_dl.domain import constants as C
 from tests.native_process_fixture import native_run
-from src.downloader import StockDownloader
-from src.models import DownloadRequest
+from src.stockinfo_dl.adapters.downloader import StockDownloader
+from src.stockinfo_dl.domain.models import DownloadRequest
 
 WORKTREE = Path(__file__).resolve().parents[2]
 MIN_SIZE = C.MIN_FILE_SIZE
@@ -42,9 +42,9 @@ MIN_SIZE = C.MIN_FILE_SIZE
 
 def _within(path, save_subdir, **kwargs):
     """Import the pure scope helper lazily so collection never hides a RED."""
-    from src.downloader import _path_is_within_subdir
+    from src.stockinfo_dl.adapters.download_inventory import path_is_within_subdir
 
-    return _path_is_within_subdir(path, save_subdir, **kwargs)
+    return path_is_within_subdir(path, save_subdir, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +164,7 @@ class _FakePage:
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
     """The downloader sleeps between SPA steps; offline tests must not."""
-    import src.downloader as downloader_module
+    import src.stockinfo_dl.adapters.downloader as downloader_module
 
     monkeypatch.setattr(downloader_module.time, "sleep", lambda *_args: None)
 
@@ -509,7 +509,7 @@ class TestVerificationOutcome:
         downloader = _downloader(tmp_path)
         downloader._browser = page
         downloader.max_retries = 2
-        from src.models import DownloadResult
+        from src.stockinfo_dl.domain.models import DownloadResult
 
         seen: list[int] = []
 
@@ -539,8 +539,8 @@ class TestVerificationOutcome:
         assert isinstance(issue.message, str) and issue.message
 
     def test_cli_does_not_rejudge_a_successful_owner_result(self, tmp_path, monkeypatch):
-        import main as cli_main
-        from src.models import DownloadResult
+        from src.stockinfo_dl.cli import batch_cli as cli_main
+        from src.stockinfo_dl.domain.models import DownloadResult
 
         class _FakeDownloader:
             def __init__(self, _config):
@@ -566,8 +566,8 @@ class TestVerificationOutcome:
         assert runner.run_single("300470") is True
 
     def test_cli_reports_a_failed_owner_result(self, tmp_path, monkeypatch):
-        import main as cli_main
-        from src.models import DownloadResult
+        from src.stockinfo_dl.cli import batch_cli as cli_main
+        from src.stockinfo_dl.domain.models import DownloadResult
 
         class _FakeDownloader:
             def __init__(self, _config):
@@ -698,7 +698,7 @@ class _FakePlaywright:
 
 class TestBrowserHostResolution:
     def _patch_playwright(self, monkeypatch, record: dict) -> None:
-        import src.browser as browser_module
+        import src.stockinfo_dl.adapters.browser as browser_module
 
         monkeypatch.setattr(
             browser_module, "sync_playwright", lambda: _FakePlaywright(record)
@@ -716,7 +716,7 @@ class TestBrowserHostResolution:
         monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
 
     def test_critical_host_failure_aborts_before_launch(self, monkeypatch):
-        import src.browser as browser_module
+        import src.stockinfo_dl.adapters.browser as browser_module
 
         record: dict = {}
         self._patch_playwright(monkeypatch, record)
@@ -732,7 +732,7 @@ class TestBrowserHostResolution:
         assert record == {}
 
     def test_optional_bare_host_failure_still_launches(self, monkeypatch):
-        import src.browser as browser_module
+        import src.stockinfo_dl.adapters.browser as browser_module
 
         record: dict = {}
         self._patch_playwright(monkeypatch, record)
@@ -757,7 +757,7 @@ class TestBrowserHostResolution:
         assert mapped_hosts == ["www.cninfo.com.cn", "static.cninfo.com.cn"]
 
     def test_resolved_addresses_come_from_dns_not_hardcoded(self, monkeypatch):
-        import src.browser as browser_module
+        import src.stockinfo_dl.adapters.browser as browser_module
 
         record: dict = {}
         self._patch_playwright(monkeypatch, record)

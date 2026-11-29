@@ -14,6 +14,8 @@ Run:
 
 from __future__ import annotations
 
+from src.stockinfo_dl.domain.cninfo_records import filter_latest_page
+from src.stockinfo_dl.domain.cninfo_records import filter_announcements, parse_announcement
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -41,7 +43,7 @@ def _load_synthetic_payload() -> dict:
 
 
 def test_build_request_body_matches_capture_params_bit_for_bit():
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     fixture = _load_real_payload()
     expected = fixture["__provenance__"]["request_params"]
@@ -73,11 +75,11 @@ def test_build_request_body_matches_capture_params_bit_for_bit():
 
 
 def test_parse_announcement_record_preserves_fy2024_full_identity():
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     client = CninfoAnnouncementClient()
     raw = _load_real_payload()["announcements"][1]  # FY2024 full
-    parsed = client._parse_announcement(raw, stock_code="002594")
+    parsed = parse_announcement(raw, stock_code="002594")
 
     assert parsed is not None
     assert parsed.announcement_id == "1222881496"
@@ -110,12 +112,12 @@ def test_filter_announcements_returns_all_fy2024_records_summary_filter_at_adapt
     """API client returns every record matching fiscal_year+document_kind (via
     ``_report_metadata``). Summary exclusion is the adapter's safety layer, NOT
     the API client's responsibility, so both full + summary are returned."""
-    from src.cninfo_api import CninfoAnnouncementClient
-    from src.transport_states import LoadState
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.domain.transport_states import LoadState
 
     client = CninfoAnnouncementClient()
     payload = _load_real_payload()
-    records, state = client._filter_announcements_from_response(
+    records, state = filter_announcements(
         payload, stock_code="002594", document_kind="annual_report", fiscal_year=2024
     )
     assert state == LoadState.READY
@@ -129,12 +131,12 @@ def test_filter_announcements_returns_all_fy2024_records_summary_filter_at_adapt
 
 
 def test_filter_announcements_synthetic_total_zero_returns_confirmed_empty():
-    from src.cninfo_api import CninfoAnnouncementClient
-    from src.transport_states import LoadState
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.domain.transport_states import LoadState
 
     client = CninfoAnnouncementClient()
     payload = _load_synthetic_payload()
-    records, state = client._filter_announcements_from_response(
+    records, state = filter_announcements(
         payload, stock_code="002594", document_kind="annual_report", fiscal_year=2024
     )
     assert records == []
@@ -145,8 +147,8 @@ def test_filter_announcements_keeps_full_amended_and_summary_at_api_level():
     """Adapter chooses among 1+ full after summary exclusion. API client returns
     all matching records (full + amended + summary); summary exclusion later at
     adapter is what makes ``legitimate multiple full`` valid (1 full + 1 amended)."""
-    from src.cninfo_api import CninfoAnnouncementClient
-    from src.transport_states import LoadState
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.domain.transport_states import LoadState
 
     client = CninfoAnnouncementClient()
     payload = _load_real_payload()
@@ -155,7 +157,7 @@ def test_filter_announcements_keeps_full_amended_and_summary_at_api_level():
     amended["announcementTitle"] = "2024年年度报告（修订版）"
     payload["announcements"] = list(payload["announcements"]) + [amended]
     payload["totalRecordNum"] = 5
-    records, state = client._filter_announcements_from_response(
+    records, state = filter_announcements(
         payload, stock_code="002594", document_kind="annual_report", fiscal_year=2024
     )
     assert state == LoadState.READY
@@ -171,8 +173,8 @@ def test_filter_announcements_keeps_full_amended_and_summary_at_api_level():
 
 
 def test_discover_with_mocked_total_zero_response_returns_confirmed_empty(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient
-    from src.transport_states import LoadState
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.domain.transport_states import LoadState
 
     client = CninfoAnnouncementClient()
     payload = _load_synthetic_payload()
@@ -205,7 +207,7 @@ def test_discover_with_mocked_total_zero_response_returns_confirmed_empty(monkey
 
 
 def test_dns_failure_raises_upstream_unavailable_retryable_typed(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient(timeout_seconds=2.0)
     err = urllib.error.URLError("getaddrinfo failed")
@@ -223,7 +225,7 @@ def test_dns_failure_raises_upstream_unavailable_retryable_typed(monkeypatch):
 
 
 def test_timeout_raises_upstream_timeout_retryable_typed(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient(timeout_seconds=1.0)
     monkeypatch.setattr(
@@ -242,7 +244,7 @@ def test_timeout_raises_upstream_timeout_retryable_typed(monkeypatch):
 
 
 def test_http_429_raises_rate_limited_retryable_typed(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     err = urllib.error.HTTPError(
@@ -267,7 +269,7 @@ def test_http_429_raises_rate_limited_retryable_typed(monkeypatch):
 
 
 def test_http_500_raises_upstream_unavailable_retryable_typed(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     err = urllib.error.HTTPError(
@@ -292,7 +294,7 @@ def test_http_500_raises_upstream_unavailable_retryable_typed(monkeypatch):
 
 
 def test_http_400_raises_client_error_non_retryable_typed(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     err = urllib.error.HTTPError(
@@ -317,7 +319,7 @@ def test_http_400_raises_client_error_non_retryable_typed(monkeypatch):
 
 
 def test_non_json_response_raises_schema_drift_non_retryable(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     fake_resp = MagicMock()
@@ -341,7 +343,7 @@ def test_non_json_response_raises_schema_drift_non_retryable(monkeypatch):
 
 
 def test_schema_drift_missing_total_record_num_raises_non_retryable(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     broken_payload = {"announcements": []}  # missing totalRecordNum
@@ -371,7 +373,7 @@ def test_schema_drift_missing_total_record_num_raises_non_retryable(monkeypatch)
 
 
 def test_fetch_pdf_rejects_non_cninfo_transport_host(tmp_path):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     with pytest.raises(CninfoApiError) as exc_info:
@@ -387,8 +389,8 @@ def test_fetch_pdf_rejects_non_cninfo_transport_host(tmp_path):
 
 
 def test_fetch_pdf_writes_part_then_atomic_rename_on_success(tmp_path, monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient
-    from src import constants as C
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.domain import constants as C
 
     client = CninfoAnnouncementClient()
     body = b"%PDF-1.7\n" + b"x" * (C.MIN_FILE_SIZE + 1000)
@@ -415,7 +417,7 @@ def test_fetch_pdf_writes_part_then_atomic_rename_on_success(tmp_path, monkeypat
 
 
 def test_fetch_pdf_non_2xx_removes_part_and_raises(tmp_path, monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     err = urllib.error.HTTPError(
@@ -439,7 +441,7 @@ def test_fetch_pdf_non_2xx_removes_part_and_raises(tmp_path, monkeypatch):
 
 
 def test_fetch_pdf_bad_magic_removes_part_and_raises(tmp_path, monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     body = b"<html>fake pdf</html>" + b"x" * 2048  # enough size but bad magic
@@ -463,7 +465,7 @@ def test_fetch_pdf_bad_magic_removes_part_and_raises(tmp_path, monkeypatch):
 
 
 def test_fetch_pdf_small_file_removes_part_and_raises(tmp_path, monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 
     client = CninfoAnnouncementClient()
     body = b"%PDF-1.7\nshort"  # < MIN_FILE_SIZE
@@ -492,11 +494,11 @@ def test_fetch_pdf_small_file_removes_part_and_raises(tmp_path, monkeypatch):
 
 
 def test_candidate_construction_exposes_detail_url_as_source_url():
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     client = CninfoAnnouncementClient()
     raw = _load_real_payload()["announcements"][1]
-    parsed = client._parse_announcement(raw, stock_code="002594")
+    parsed = parse_announcement(raw, stock_code="002594")
     assert parsed is not None
     # source_url field (when wired into DisclosureCandidate) must be the detail URL;
     # transport_url is only carried in opaque adapter_payload_json at adapter stage.
@@ -518,7 +520,7 @@ def test_candidate_construction_exposes_detail_url_as_source_url():
 ])
 def test_official_periodic_request_uses_its_own_categories(kind, expected):
     from urllib.parse import parse_qs
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     body = CninfoAnnouncementClient()._build_request_body(
         stock_code="688012", org_id="9900038991", document_kind=kind,
@@ -531,13 +533,13 @@ def test_official_periodic_request_uses_its_own_categories(kind, expected):
 
 
 def test_official_china_disclosure_date_uses_exchange_timezone():
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     raw = dict(_load_real_payload()["announcements"][1])
     raw.update(announcementId="1225482884", secCode="688012",
                announcementTitle="2026年半年度报告",
                announcementTime=1787155200000,
                adjunctUrl="finalpage/2026-08-20/1225482884.PDF")
-    parsed = CninfoAnnouncementClient()._parse_announcement(raw, stock_code="688012")
+    parsed = parse_announcement(raw, stock_code="688012")
     assert parsed is not None
     assert parsed.filing_date == "2026-08-20"
     assert parsed.announcement_time_ms == 1787155200000
@@ -545,7 +547,7 @@ def test_official_china_disclosure_date_uses_exchange_timezone():
 
 
 def test_latest_cannot_include_tomorrow_china_report_via_utc_date():
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     raw = dict(_load_real_payload()["announcements"][1])
     raw.update(announcementId="1225482884", secCode="688012",
                announcementTitle="2026年半年度报告",
@@ -553,7 +555,7 @@ def test_latest_cannot_include_tomorrow_china_report_via_utc_date():
                adjunctUrl="finalpage/2026-08-20/1225482884.PDF")
     payload = {"totalRecordNum": 1, "totalpages": 1, "hasMore": False,
                "announcements": [raw]}
-    records, _meta = CninfoAnnouncementClient()._filter_latest_page(
+    records, _meta = filter_latest_page(
         payload, stock_code="688012", document_kind="semi_annual_report",
         cutoff="2026-08-19", fiscal_period="H1", form_type=None,
     )

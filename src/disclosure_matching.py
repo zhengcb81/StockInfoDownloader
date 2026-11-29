@@ -1,43 +1,6 @@
-"""Title matching shared by the downloader and the CNINFO provider adapter."""
+"""Compatibility import for the owned domain.disclosure_matching interface."""
 
-from __future__ import annotations
-
-import re
-from typing import Optional, Sequence
-
-
-def matches_excluded(text: str, keywords: Optional[Sequence[str]]) -> bool:
-    """Check if text matches any excluded keyword."""
-    if not keywords:
-        return False
-    cleaned = "".join(text.split()).lower()
-    for k in keywords:
-        ck = "".join(k.split()).lower()
-        if ck in cleaned:
-            return True
-    return False
-
-
-def matches_keywords(text: str, keywords: Optional[Sequence[str]]) -> bool:
-    """Check if text matches any keyword.
-
-    Supports date-based matching: if keyword contains an 8-digit date (e.g.
-    "公告20250725"), extracts the date and checks if it appears in the text.
-    """
-    if not keywords:
-        return True
-    cleaned = "".join(text.split()).lower()
-    for k in keywords:
-        ck = "".join(k.split()).lower()
-        if ck in cleaned:
-            return True
-        date_match = re.search(r"\d{8}", k)
-        if date_match and date_match.group() in cleaned:
-            return True
-    return False
-
-
-_matches_excluded = matches_excluded
-_matches_keywords = matches_keywords
-
-__all__ = ["matches_excluded", "matches_keywords"]
+from .stockinfo_dl.domain.disclosure_matching import (
+    matches_excluded,
+    matches_keywords,
+)

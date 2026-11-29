@@ -5,67 +5,68 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from src.downloader import StockDownloader, _matches_keywords, _matches_excluded
-from src.models import DownloadRequest
+from src.stockinfo_dl.adapters.downloader import StockDownloader
+from src.stockinfo_dl.domain.disclosure_matching import matches_keywords, matches_excluded
+from src.stockinfo_dl.domain.models import DownloadRequest
 
 
-BROWSER_SOURCE = Path(__file__).resolve().parents[2] / "src" / "browser.py"
+BROWSER_SOURCE = Path(__file__).resolve().parents[2] / "src" / "stockinfo_dl" / "adapters" / "browser.py"
 
 
 class TestMatchesKeywords:
     def test_no_keywords_matches_all(self):
-        assert _matches_keywords("anything", None) is True
-        assert _matches_keywords("anything", []) is True
+        assert matches_keywords("anything", None) is True
+        assert matches_keywords("anything", []) is True
 
     def test_exact_match(self):
-        assert _matches_keywords("测试报告", ["测试"]) is True
+        assert matches_keywords("测试报告", ["测试"]) is True
 
     def test_no_match(self):
-        assert _matches_keywords("年报", ["季报"]) is False
+        assert matches_keywords("年报", ["季报"]) is False
 
     def test_date_match(self):
-        assert _matches_keywords("公司报告20250725", ["公告20250725"]) is True
+        assert matches_keywords("公司报告20250725", ["公告20250725"]) is True
 
     def test_case_insensitive(self):
-        assert _matches_keywords("Test Report", ["test"]) is True
+        assert matches_keywords("Test Report", ["test"]) is True
 
     def test_pure_date_keyword(self):
         # Pure 8-digit date as keyword matches if date appears in text
-        assert _matches_keywords("公司报告20250725", ["20250725"]) is True
-        assert _matches_keywords("公司报告20250725", ["20250724"]) is False
+        assert matches_keywords("公司报告20250725", ["20250725"]) is True
+        assert matches_keywords("公司报告20250725", ["20250724"]) is False
 
     def test_empty_keyword(self):
         # Empty keyword in list is skipped (normalised to empty string)
-        assert _matches_keywords("报告", ["", "报告"]) is True
+        assert matches_keywords("报告", ["", "报告"]) is True
 
     def test_special_characters(self):
-        assert _matches_keywords("报告(2025)", ["报告(2025)"]) is True
-        assert _matches_keywords("报告(2025)", ["报告2025"]) is False
+        assert matches_keywords("报告(2025)", ["报告(2025)"]) is True
+        assert matches_keywords("报告(2025)", ["报告2025"]) is False
 
     def test_keyword_longer_than_text(self):
-        assert _matches_keywords("报告", ["这是一段很长的关键词"]) is False
+        assert matches_keywords("报告", ["这是一段很长的关键词"]) is False
 
     def test_multiple_keywords_one_matches(self):
         # Multiple keywords; first two don't match, third does
-        assert _matches_keywords("研究报告", ["公告", "快讯", "研究"]) is True
+        assert matches_keywords("研究报告", ["公告", "快讯", "研究"]) is True
 
 
 class TestMatchesExcluded:
     def test_no_keywords_not_excluded(self):
-        assert _matches_excluded("anything", None) is False
-        assert _matches_excluded("anything", []) is False
+        assert matches_excluded("anything", None) is False
+        assert matches_excluded("anything", []) is False
 
     def test_exact_match_excluded(self):
-        assert _matches_excluded("2024年年度报告摘要", ["摘要"]) is True
+        assert matches_excluded("2024年年度报告摘要", ["摘要"]) is True
 
     def test_no_match_not_excluded(self):
-        assert _matches_excluded("2024年年度报告", ["摘要"]) is False
+        assert matches_excluded("2024年年度报告", ["摘要"]) is False
 
     def test_case_insensitive(self):
-        assert _matches_excluded("Test Summary", ["summary"]) is True
+        assert matches_excluded("Test Summary", ["summary"]) is True
 
     def test_multiple_keywords_one_matches(self):
-        assert _matches_excluded("公告摘要", ["目录", "摘要"]) is True
+        assert matches_excluded("公告摘要", ["目录", "摘要"]) is True
 
 
 class TestDownloadRequestExcludedKeywords:
@@ -331,13 +332,13 @@ class TestLoadState:
     """LoadState enum + DownloadResultTypedStatus backbone."""
 
     def test_load_state_enum_has_exactly_four_members(self):
-        from src.transport_states import LoadState
+        from src.stockinfo_dl.domain.transport_states import LoadState
 
         names = {member.name for member in LoadState}
         assert names == {"READY", "CONFIRMED_EMPTY", "INFRASTRUCTURE_FAIL", "TIMEOUT"}
 
     def test_load_state_is_hashable_immutable_enum(self):
-        from src.transport_states import LoadState
+        from src.stockinfo_dl.domain.transport_states import LoadState
 
         assert LoadState.READY is LoadState.READY
         assert LoadState.READY != LoadState.INFRASTRUCTURE_FAIL
@@ -362,8 +363,8 @@ class TestDownloadInternalTypedFailures:
         }
 
     def test_repeated_no_links_without_official_empty_is_infrastructure_fail(self):
-        from src.downloader import StockDownloader
-        from src.transport_states import LoadState
+        from src.stockinfo_dl.adapters.downloader import StockDownloader
+        from src.stockinfo_dl.domain.transport_states import LoadState
 
         config = self._make_config()
         d = StockDownloader(config)
@@ -389,8 +390,8 @@ class TestDownloadInternalTypedFailures:
         assert result.retryable is True
 
     def test_official_confirmed_total_zero_is_success_zero_files(self):
-        from src.downloader import StockDownloader
-        from src.transport_states import LoadState
+        from src.stockinfo_dl.adapters.downloader import StockDownloader
+        from src.stockinfo_dl.domain.transport_states import LoadState
 
         config = self._make_config()
         d = StockDownloader(config)
@@ -445,14 +446,14 @@ class TestBrowserStaticHostMapping:
 
 
 class TestCliErrorJsonContract:
-    """Non-zero exit must emit the structured 1.0 error JSON with adapter 1.2.0."""
+    """Failures return one structured error with the public adapter identity."""
 
-    def test_failure_stderr_last_line_is_structured_error_with_adapter_version_1_2_0(
+    def test_failure_stderr_last_line_uses_the_public_adapter_identity(
         self, capsys, monkeypatch
     ):
         import io
 
-        import src.company_wiki_adapter_cli as cli
+        import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
 
         # Feed a valid discover payload so _payload() passes; _build_adapter is
         # patched to raise a stable RuntimeError so the structured error path
@@ -474,7 +475,6 @@ class TestCliErrorJsonContract:
         )
         original_name = cli.ADAPTER_NAME
         with (
-            patch.object(cli, "ADAPTER_VERSION", "1.2.0"),
             patch.object(
                 cli,
                 "_build_adapter",
@@ -491,7 +491,7 @@ class TestCliErrorJsonContract:
         payload = json.loads(last_line)
         assert payload["schema_version"] == "1.0"
         assert payload["status"] == "failed"
-        assert payload["adapter"] == {"name": original_name, "version": "1.2.0"}
+        assert payload["adapter"] == {"name": original_name, "version": cli.ADAPTER_VERSION}
         err = payload["error"]
         assert err["code"] == "upstream_unavailable"
         assert err["type"] == "RuntimeError"

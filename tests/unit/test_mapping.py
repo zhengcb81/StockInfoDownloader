@@ -2,7 +2,7 @@
 import json
 import tempfile
 
-from src.mapping import MappingManager
+from src.stockinfo_dl.adapters.mapping import MappingManager
 
 
 class TestMappingManager:

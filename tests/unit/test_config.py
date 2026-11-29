@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from src.config import load_companies, load_config, _default_config
-from src.exceptions import ConfigError
+from src.stockinfo_dl.cli.config import load_companies, load_config, default_config
+from src.stockinfo_dl.domain.exceptions import ConfigError
 
 
 class TestLoadConfig:
@@ -142,11 +142,11 @@ class TestConfigTemplateContract:
         assert ":" not in save_dir
 
     def test_template_subdirectories_are_valid_relative_components(self):
-        from src.downloader import _subdir_components
+        from src.stockinfo_dl.adapters.download_inventory import subdir_components
 
         config = load_config(str(self.TEMPLATE))
         for page in config["pages"]:
             subdir = page.get("save_subdir")
             if subdir is None:
                 continue
-            assert _subdir_components(subdir) == tuple(subdir.split("/"))
+            assert subdir_components(subdir) == tuple(subdir.split("/"))

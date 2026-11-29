@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from main import UnifiedRunner
-from src.models import DownloadResult
+from src.stockinfo_dl.cli.batch_cli import UnifiedRunner
+from src.stockinfo_dl.domain.models import DownloadResult
 
 
 class TestParallelDownload:
@@ -49,7 +49,7 @@ class TestParallelDownload:
             {"stock_code": "600036", "company_name": "招商银行"},
         ]
 
-        with patch("main.time.sleep"), patch("main.get_real_stock_name") as resolve_name:
+        with patch("src.stockinfo_dl.cli.batch_cli.time.sleep"), patch("src.stockinfo_dl.cli.batch_cli.get_real_stock_name") as resolve_name:
             runner.run_multi(companies, parallel=False)
 
         resolve_name.assert_not_called()
@@ -115,7 +115,7 @@ class TestParallelDownload:
         config = self._make_config()
         runner = UnifiedRunner(config)
 
-        with patch("main.StockDownloader") as MockDownloader:
+        with patch("src.stockinfo_dl.cli.batch_cli.StockDownloader") as MockDownloader:
             mock_instance = MagicMock()
             mock_result = DownloadResult(success=True, downloaded_files=["file.pdf"])
             mock_instance.download.return_value = mock_result
@@ -143,7 +143,7 @@ class TestParallelDownload:
         ]
         runner = UnifiedRunner(config)
 
-        with patch("main.StockDownloader") as MockDownloader:
+        with patch("src.stockinfo_dl.cli.batch_cli.StockDownloader") as MockDownloader:
             mock_instance = MagicMock()
             mock_result = DownloadResult(success=True, downloaded_files=[])
             mock_instance.download.return_value = mock_result
@@ -164,7 +164,7 @@ class TestParallelDownload:
         ]
         runner = UnifiedRunner(config)
 
-        with patch("main.StockDownloader") as MockDownloader:
+        with patch("src.stockinfo_dl.cli.batch_cli.StockDownloader") as MockDownloader:
             mock_instance = MagicMock()
             mock_result = DownloadResult(success=True, downloaded_files=[])
             mock_instance.download.return_value = mock_result
@@ -182,7 +182,7 @@ class TestParallelDownload:
         config = self._make_config()
         runner = UnifiedRunner(config)
 
-        with patch("main.StockDownloader") as MockDownloader:
+        with patch("src.stockinfo_dl.cli.batch_cli.StockDownloader") as MockDownloader:
             mock_instance = MagicMock()
             mock_result = DownloadResult(success=True, downloaded_files=["file.pdf"])
             mock_instance.download.return_value = mock_result

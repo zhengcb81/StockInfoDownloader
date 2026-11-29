@@ -41,8 +41,8 @@ NAME = "示例公司"
 _OTHER_SEC = "000001"
 _OTHER_ORG = "gshk0000001"
 
-_BLOCKED_MODULES = ("playwright", "src.browser", "src.downloader", "src.orgid")
-_PROVIDER_MODULES = ("src.company_wiki_adapter_cli", "src.company_wiki_adapter")
+_BLOCKED_MODULES = ("playwright", "src.stockinfo_dl.adapters.browser", "src.stockinfo_dl.adapters.downloader", "src.stockinfo_dl.adapters.orgid")
+_PROVIDER_MODULES = ("src.stockinfo_dl.cli.company_wiki_adapter_cli", "src.stockinfo_dl.adapters.company_wiki_adapter")
 
 
 # ---------------------------------------------------------------------------
@@ -81,13 +81,11 @@ class _BlockedImport:
 @contextmanager
 def _browserless_runtime():
     """Re-import the provider modules while browser-side imports are refused."""
-    import src as pkg
-
     watched = (*_PROVIDER_MODULES, *_BLOCKED_MODULES)
-    attrs = {
-        name.rsplit(".", 1)[1]: getattr(pkg, name.rsplit(".", 1)[1], None)
-        for name in _PROVIDER_MODULES
-    }
+    attrs = {}
+    for name in _PROVIDER_MODULES:
+        parent, key = name.rsplit(".", 1)
+        attrs[(parent, key)] = getattr(sys.modules.get(parent), key, None)
     saved = {name: sys.modules.pop(name) for name in watched if name in sys.modules}
     finder = _BlockedImport()
     sys.meta_path.insert(0, finder)
@@ -97,11 +95,13 @@ def _browserless_runtime():
         sys.meta_path.remove(finder)
         for name in watched:
             sys.modules.pop(name, None)
-        for key, value in attrs.items():
-            if value is None:
-                if hasattr(pkg, key):
-                    delattr(pkg, key)
-            else:
+        for (parent, key), value in attrs.items():
+            pkg = sys.modules.get(parent)
+            if pkg is None:
+                continue
+            if value is None and hasattr(pkg, key):
+                delattr(pkg, key)
+            elif value is not None:
                 setattr(pkg, key, value)
         for name, module in saved.items():
             sys.modules[name] = module
@@ -273,7 +273,7 @@ class _Transport:
 
 
 def _budget(*, byte_limit: int, seconds: float = 30.0):
-    from src.acquisition_budget import ProviderAcquisitionBudget
+    from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
 
     return ProviderAcquisitionBudget(
         max_response_bytes=byte_limit,
@@ -283,7 +283,7 @@ def _budget(*, byte_limit: int, seconds: float = 30.0):
 
 
 def _request(**overrides):
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     base: dict[str, Any] = dict(
         stock_code=SEC,
@@ -297,7 +297,7 @@ def _request(**overrides):
 
 
 def _candidate():
-    from src.company_wiki_adapter import DisclosureCandidate
+    from src.stockinfo_dl.adapters.company_wiki_adapter import DisclosureCandidate
 
     return DisclosureCandidate(
         candidate_id="cninfo:900001001",
@@ -383,8 +383,8 @@ def _payload(**overrides):
 
 def test_provider_modules_import_without_browser_or_downloader():
     with _browserless_runtime():
-        adapter_module = __import__("src.company_wiki_adapter", fromlist=["*"])
-        cli_module = __import__("src.company_wiki_adapter_cli", fromlist=["*"])
+        adapter_module = __import__("src.stockinfo_dl.adapters.company_wiki_adapter", fromlist=["*"])
+        cli_module = __import__("src.stockinfo_dl.cli.company_wiki_adapter_cli", fromlist=["*"])
         for name in _BLOCKED_MODULES:
             assert name not in sys.modules, f"{name} leaked into the provider runtime"
 
@@ -397,7 +397,7 @@ def test_build_adapter_is_pure_api_and_writes_no_failure_log(monkeypatch):
         config = _write_config(root)
         monkeypatch.chdir(root)
         with _browserless_runtime():
-            module = __import__("src.company_wiki_adapter_cli", fromlist=["*"])
+            module = __import__("src.stockinfo_dl.cli.company_wiki_adapter_cli", fromlist=["*"])
             adapter = module._build_adapter(str(config))
 
         assert adapter.downloader is None
@@ -417,7 +417,7 @@ def test_literal_cli_discovers_without_org_id_while_browser_imports_are_blocked(
         monkeypatch.chdir(root)
         monkeypatch.setattr("urllib.request.urlopen", transport)
         with _browserless_runtime():
-            module = __import__("src.company_wiki_adapter_cli", fromlist=["*"])
+            module = __import__("src.stockinfo_dl.cli.company_wiki_adapter_cli", fromlist=["*"])
             code, stdout, stderr = _invoke(
                 monkeypatch, module, ["discover", "--config", str(config)], _payload()
             )
@@ -438,9 +438,9 @@ def test_literal_cli_discovers_without_org_id_while_browser_imports_are_blocked(
 
 
 def test_cli_fetch_runs_on_a_downloader_less_adapter(monkeypatch):
-    from src import company_wiki_adapter_cli as cli
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     pdf = b"%PDF-" + b"g5-cli-fetch-" * 32
     candidate = _candidate().to_dict()
@@ -482,8 +482,8 @@ def test_cli_fetch_runs_on_a_downloader_less_adapter(monkeypatch):
 
 
 def test_explicit_request_org_id_skips_cache_and_identity_http(monkeypatch):
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     transport = _Transport(_announcement_payload())
     monkeypatch.setattr("urllib.request.urlopen", transport)
@@ -499,8 +499,8 @@ def test_explicit_request_org_id_skips_cache_and_identity_http(monkeypatch):
 
 
 def test_local_cache_resolves_org_id_without_any_http(monkeypatch):
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     transport = _Transport(_announcement_payload())
     monkeypatch.setattr("urllib.request.urlopen", transport)
@@ -528,7 +528,7 @@ def test_local_cache_resolves_org_id_without_any_http(monkeypatch):
 
 
 def test_cache_lookup_rejects_entries_without_a_usable_org_id():
-    from src.cninfo_identity import LocalOrgIdCache
+    from src.stockinfo_dl.adapters.cninfo_identity import LocalOrgIdCache
 
     with _owned_root() as root:
         cache_path = root / "stock_orgid_mapping.json"
@@ -554,7 +554,7 @@ def test_cache_lookup_rejects_entries_without_a_usable_org_id():
 
 
 def test_default_cache_candidates_follow_the_legacy_order(monkeypatch):
-    from src.cninfo_identity import LocalOrgIdCache, candidate_paths
+    from src.stockinfo_dl.adapters.cninfo_identity import LocalOrgIdCache, candidate_paths
 
     with _owned_root() as root:
         monkeypatch.chdir(root)
@@ -570,8 +570,8 @@ def test_default_cache_candidates_follow_the_legacy_order(monkeypatch):
 
 
 def test_official_identity_and_announcements_share_one_budget(monkeypatch):
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     identity = _identity_payload()
     announcement = _announcement_payload()
@@ -598,7 +598,7 @@ def test_official_identity_and_announcements_share_one_budget(monkeypatch):
 
 
 def test_identity_timeout_is_capped_by_remaining_budget_seconds(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     seen: dict[str, float] = {}
 
@@ -615,9 +615,9 @@ def test_identity_timeout_is_capped_by_remaining_budget_seconds(monkeypatch):
 
 
 def test_identity_budget_exhaustion_sends_zero_announcement_requests(monkeypatch):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     identity = _identity_payload()
     transport = _Transport(identity, _announcement_payload())
@@ -636,9 +636,9 @@ def test_identity_budget_exhaustion_sends_zero_announcement_requests(monkeypatch
 
 
 def test_expired_deadline_stops_before_any_identity_request(monkeypatch, acquisition_clock):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     transport = _Transport(_identity_payload(), _announcement_payload())
     monkeypatch.setattr("urllib.request.urlopen", transport)
@@ -656,8 +656,8 @@ def test_expired_deadline_stops_before_any_identity_request(monkeypatch, acquisi
 
 
 def test_wrong_security_identity_is_a_failure_and_sends_no_announcement(monkeypatch):
-    from src.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     transport = _Transport(_identity_payload(sec_code=_OTHER_SEC))
     monkeypatch.setattr("urllib.request.urlopen", transport)
@@ -676,8 +676,8 @@ def test_wrong_security_identity_is_a_failure_and_sends_no_announcement(monkeypa
 
 
 def test_ambiguous_identity_never_takes_the_first_org_id(monkeypatch):
-    from src.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     transport = _Transport(_ambiguous_identity_payload())
     monkeypatch.setattr("urllib.request.urlopen", transport)
@@ -693,8 +693,8 @@ def test_ambiguous_identity_never_takes_the_first_org_id(monkeypatch):
 
 
 def test_malformed_identity_schema_is_reported_as_schema_drift(monkeypatch):
-    from src.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     broken = json.dumps(
         {"totalpages": 1, "hasMore": False, "announcements": [{"secCode": SEC}]}
@@ -716,8 +716,8 @@ def test_malformed_identity_schema_is_reported_as_schema_drift(monkeypatch):
 def test_identity_transport_failure_keeps_code_retryable_and_measured_usage(
     monkeypatch,
 ):
-    from src.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     identity = _identity_payload(pad=64)
     transport = _Transport(identity, URLError("connection refused"))
@@ -738,9 +738,9 @@ def test_identity_transport_failure_keeps_code_retryable_and_measured_usage(
 
 
 def test_cli_reports_identity_transport_failure_with_measured_usage(monkeypatch):
-    from src import company_wiki_adapter_cli as cli
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     identity = _identity_payload(pad=64)
     transport = _Transport(identity, URLError("connection refused"))
@@ -780,9 +780,9 @@ def test_cli_reports_identity_transport_failure_with_measured_usage(monkeypatch)
 def test_cli_reports_identity_failure_as_identity_error_not_empty_discovery(
     monkeypatch,
 ):
-    from src import company_wiki_adapter_cli as cli
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     transport = _Transport(_identity_payload(sec_code=_OTHER_SEC))
     monkeypatch.setattr("urllib.request.urlopen", transport)
@@ -816,8 +816,8 @@ def test_cli_reports_identity_failure_as_identity_error_not_empty_discovery(
 
 
 def test_legacy_positional_downloader_constructor_is_still_accepted():
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     class _LegacyDownloader:
         class _Mapping:
@@ -842,14 +842,14 @@ def test_legacy_positional_downloader_constructor_is_still_accepted():
 
 
 def test_provider_and_downloader_share_the_public_title_matching_owner():
-    from src import company_wiki_adapter as adapter
-    from src import disclosure_matching as policy
-    from src import downloader
+    from src.stockinfo_dl.adapters import company_wiki_adapter as adapter
+    from src.stockinfo_dl.domain import disclosure_matching as policy
+    from src.stockinfo_dl.adapters import downloader
 
     assert adapter.matches_excluded is downloader.matches_excluded is policy.matches_excluded
     assert adapter.matches_keywords is downloader.matches_keywords is policy.matches_keywords
-    assert downloader._matches_excluded is policy.matches_excluded
-    assert downloader._matches_keywords is policy.matches_keywords
+    assert downloader.matches_excluded is policy.matches_excluded
+    assert downloader.matches_keywords is policy.matches_keywords
 
 
 @pytest.mark.parametrize(
@@ -869,14 +869,14 @@ def test_provider_and_downloader_share_the_public_title_matching_owner():
 def test_title_matching_owner_preserves_whitespace_date_and_empty_rules(
     text, keywords, excluded, allowed
 ):
-    from src.disclosure_matching import matches_excluded, matches_keywords
+    from src.stockinfo_dl.domain.disclosure_matching import matches_excluded, matches_keywords
 
     assert matches_excluded(text, keywords) is excluded
     assert matches_keywords(text, keywords) is allowed
 
 
 def test_cli_tolerates_an_adapter_without_a_downloader(monkeypatch):
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     class _PureAdapter:
         name = "stockinfo-cninfo"
@@ -898,7 +898,7 @@ def test_cli_tolerates_an_adapter_without_a_downloader(monkeypatch):
 
 
 def test_cli_failure_is_not_masked_by_a_missing_downloader(monkeypatch):
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     class _BrokenAdapter:
         name = "stockinfo-cninfo"
@@ -923,8 +923,8 @@ def test_cli_failure_is_not_masked_by_a_missing_downloader(monkeypatch):
 
 
 def test_fetch_is_pure_and_never_touches_identity_or_downloader(monkeypatch):
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     pdf = b"%PDF-" + b"g5-pure-fetch-" * 32
     with _owned_root() as root:

@@ -16,8 +16,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.native_process_fixture import native_run
-from src.downloader import StockDownloader
-from src.models import DownloadRequest
+from src.stockinfo_dl.adapters.downloader import StockDownloader
+from src.stockinfo_dl.domain.models import DownloadRequest
 from tests.e2e import official_e2e_test as runner
 from tests.utils.cleaner_tool import CleanerTool
 

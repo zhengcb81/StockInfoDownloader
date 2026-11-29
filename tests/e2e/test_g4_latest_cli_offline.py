@@ -181,14 +181,14 @@ def _pages(label: str) -> dict[str, dict]:
     return {str(key): value for key, value in payload["pages"].items()}
 
 
-def _write_config(root: Path) -> Path:
+def _write_config(root: Path, *, max_pages: int = 5) -> Path:
     config = {
         "save_dir": str(root / "downloads"),
         "headless": True,
         "max_retries": 1,
         "timeout_seconds": 30,
         "browser": {"strategy": "playwright", "headless": True},
-        "download": {"max_pages": 1, "download_delay": 0.0},
+        "download": {"max_pages": max_pages, "download_delay": 0.0},
         "logging": {
             "level": "WARNING",
             "log_to_file": False,
@@ -395,6 +395,18 @@ def test_offline_cli_reports_discovery_incomplete_when_five_pages_run_out(
     )
     assert payload["error"]["acquisition_usage"]["cost_usd"] == "0"
     assert len(loopback.posts) == 5
+
+
+
+def test_offline_cli_stops_at_the_configured_page_count(card_root, loopback):
+    loopback.use("over_five_pages")
+    config = _write_config(card_root, max_pages=1)
+
+    proc = _run_cli(card_root, config, _payload(), base_url=loopback.base)
+
+    assert proc.returncode != 0 and proc.stdout == ""
+    assert _error(proc.stderr)["error"]["code"] == "discovery_incomplete"
+    assert [post["pageNum"] for post in loopback.posts] == ["1"]
 
 
 def test_offline_cli_reports_bounded_discovery_empty_for_a_covered_window(

@@ -98,13 +98,14 @@ def _run_probe(script: str, *args: str) -> dict:
     ],
 )
 def test_pure_metadata_module_classifies_report_titles(title, expected):
-    from src.cninfo_report_metadata import report_metadata
+    from src.stockinfo_dl.domain.report_metadata import report_metadata
 
     assert report_metadata(title) == expected
 
 
 def test_api_and_adapter_share_the_exact_same_function():
-    from src import cninfo_report_metadata, company_wiki_adapter
+    from src.stockinfo_dl.domain import report_metadata as cninfo_report_metadata
+    from src.stockinfo_dl.adapters import company_wiki_adapter
 
     assert (
         company_wiki_adapter._report_metadata
@@ -308,6 +309,6 @@ print(json.dumps({
 
 
 def test_adapter_keeps_the_legacy_helper_name_available():
-    from src.company_wiki_adapter import _report_metadata
+    from src.stockinfo_dl.adapters.company_wiki_adapter import _report_metadata
 
     assert _report_metadata("示例公司2024年年度报告")[0] == "annual_report"

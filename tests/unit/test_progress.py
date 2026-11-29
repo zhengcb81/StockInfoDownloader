@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from src.progress import ProgressTracker
+from src.stockinfo_dl.cli.progress import ProgressTracker
 
 
 class TestProgressTrackerLoadSave:

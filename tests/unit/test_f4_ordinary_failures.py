@@ -208,6 +208,7 @@ import json, sys
 from pathlib import Path
 from unittest.mock import patch
 from src.cninfo_api import CninfoAnnouncementClient
+from src.stockinfo_dl.adapters.cninfo_http import CninfoHttpTransport
 from src.company_wiki_adapter_cli import main
 from src.company_wiki_adapter import DisclosureCandidate
 
@@ -226,7 +227,7 @@ def serialized(candidate):
         del value["security_id"]
     return value
 
-with patch.object(CninfoAnnouncementClient, "_post_json", post), \\
+with patch.object(CninfoHttpTransport, "post_json", post), \\
         patch.object(DisclosureCandidate, "to_dict", serialized):
     raise SystemExit(main(["discover", "--config", config]))
 '''
@@ -242,12 +243,13 @@ ADAPTER_EMPTY_DRIVER = '''
 import json, sys
 from unittest.mock import patch
 from src.cninfo_api import CninfoAnnouncementClient
+from src.stockinfo_dl.adapters.cninfo_http import CninfoHttpTransport
 from src.company_wiki_adapter_cli import main
 
 def post(*args, **kwargs):
     return {"announcements": [], "totalRecordNum": 0, "totalpages": 1}
 
-with patch.object(CninfoAnnouncementClient, "_post_json", post):
+with patch.object(CninfoHttpTransport, "post_json", post):
     raise SystemExit(main(["discover", "--config", sys.argv[1]]))
 '''
 
@@ -280,7 +282,7 @@ with patch.object(urllib.request, "urlopen", lambda *a, **k: _FakeResponse()):
 PUBLISH_KILL_BEFORE_READY = '''
 import os, sys
 from pathlib import Path
-from src import feedback_publish as fp
+from src.stockinfo_dl.feedback import feedback_publish as fp
 
 class DieBeforeReady(fp.Publisher):
     def _write_ready(self, ready_path, payload):
@@ -300,7 +302,7 @@ publisher.publish(
 PUBLISH_KILL_BEFORE_ACK = '''
 import os, sys
 from pathlib import Path
-from src import feedback_publish as fp
+from src.stockinfo_dl.feedback import feedback_publish as fp
 
 class DieBeforeAck(fp.Publisher):
     def _ack(self, occurrence):
@@ -503,7 +505,7 @@ class TestFailureLogPersistence:
         this batch and later items, in order."""
         import os
         from unittest.mock import patch
-        from src.downloader import FailedDownloadLogger
+        from src.stockinfo_dl.adapters.downloader import FailedDownloadLogger
 
         log_file = tmp_path / "failed.json"
         sink = FailedDownloadLogger(str(log_file))
@@ -780,6 +782,7 @@ class TestAdapterFailureDistinction:
 import json, sys
 from unittest.mock import patch
 from src.cninfo_api import CninfoAnnouncementClient
+from src.stockinfo_dl.adapters.cninfo_http import CninfoHttpTransport
 from src.company_wiki_adapter_cli import main
 
 def _local_write_fault(self, **kwargs):
@@ -1127,14 +1130,14 @@ def test_two_native_logger_instances_keep_both_failures(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from unittest.mock import patch
-    from src import downloader
+    from src.stockinfo_dl.feedback import download_failure_journal as downloader
 
     path = tmp_path / "failed.json"
     first, second = [downloader.FailedDownloadLogger(str(path)) for _ in range(2)]
     first.record("900001", "fixture", "notice", "fixture", "denied")
     second.record("900002", "fixture", "notice", "fixture", "denied")
     first_writing, peer_done = Event(), Event()
-    real_write = downloader._atomic_write_json
+    real_write = downloader.write_failed_records
 
     def writer(destination, rows):
         if rows[-1]["stock_code"] == "900001":
@@ -1147,7 +1150,7 @@ def test_two_native_logger_instances_keep_both_failures(tmp_path):
         second.flush()
         peer_done.set()
 
-    with patch.object(downloader, "_atomic_write_json", writer), ThreadPoolExecutor(2) as workers:
+    with patch.object(downloader, "write_failed_records", writer), ThreadPoolExecutor(2) as workers:
         original = workers.submit(first.flush)
         other = workers.submit(peer_flush)
         original.result(10)
@@ -1161,22 +1164,23 @@ def test_two_native_logger_instances_keep_both_failures(tmp_path):
 
 
 def test_native_fsync_refusal_cleans_all_three_writers(tmp_path, monkeypatch):
-    from src import downloader, feedback_publish
+    from src.stockinfo_dl.feedback import download_failure_journal as downloader
+    from src.stockinfo_dl.feedback import feedback_publish, journal
 
     def refuse(_):
         raise OSError("fixture fsync refusal")
 
     monkeypatch.setattr(os, "fsync", refuse)
-    for writer, payload in ((downloader._atomic_write_json, []),
-                            (feedback_publish._atomic_json, {}),
-                            (feedback_publish._atomic_lines, ["{}"])):
+    for writer, payload in ((downloader.write_failed_records, []),
+                            (journal.write_json, {}),
+                            (journal.write_lines, ["{}"])):
         with pytest.raises(OSError, match="fixture fsync refusal"):
             writer(tmp_path / (writer.__name__ + ".json"), payload)
     assert not list(tmp_path.iterdir())
 
 
 def test_default_adapter_failure_and_old_directory_cold_reconcile(tmp_path):
-    from src.feedback_candidate_capture import digest
+    from src.stockinfo_dl.feedback.feedback_candidate_capture import digest
 
     work = _work(tmp_path)
     state = _state(work)
@@ -1216,8 +1220,8 @@ def test_default_adapter_failure_and_old_directory_cold_reconcile(tmp_path):
 
 
 def test_acknowledged_native_observation_is_not_offered_twice(tmp_path):
-    from src.feedback_files import native_path
-    from src.feedback_publish import Publisher
+    from src.stockinfo_dl.feedback.feedback_files import native_path
+    from src.stockinfo_dl.feedback.feedback_publish import Publisher
 
     from shutil import rmtree
 
@@ -1244,12 +1248,13 @@ def test_first_run_receipt_terminal_survives_parallel_settlement(tmp_path, monke
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from src import feedback_publish as publish
+    from src.stockinfo_dl.feedback import feedback_publish as publish
 
     assert publish.write_startup_receipt("original", "one", root=tmp_path)
     first_writing = Event()
     second_started = Event()
-    original = publish._atomic_json
+    from src.stockinfo_dl.feedback import journal
+    original = journal.write_json
 
     def controlled_write(path, payload):
         if payload["terminal"]["result"] == "failed":
@@ -1265,7 +1270,7 @@ def test_first_run_receipt_terminal_survives_parallel_settlement(tmp_path, monke
         return publish.finish_receipt("original", "one", {"result": "all_completed"}, root=tmp_path)
 
     second_write = Event()
-    monkeypatch.setattr(publish, "_atomic_json", controlled_write)
+    monkeypatch.setattr(journal, "write_json", controlled_write)
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(publish.finish_receipt, "original", "one", {"result": "failed"}, root=tmp_path)
         assert first_writing.wait(10)

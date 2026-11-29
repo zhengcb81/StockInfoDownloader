@@ -18,7 +18,7 @@ class _FakeAdapter:
         self.downloader = SimpleNamespace(cleanup=lambda: None)
 
     def discover(self, request):
-        from src.company_wiki_adapter import DisclosureCandidate
+        from src.stockinfo_dl.adapters.company_wiki_adapter import DisclosureCandidate
 
         assert request.stock_code == "600000"
         return (
@@ -42,7 +42,7 @@ class _FakeAdapter:
         )
 
     def fetch(self, candidate, staging_dir):
-        from src.company_wiki_adapter import StagedDownloadReceipt
+        from src.stockinfo_dl.adapters.company_wiki_adapter import StagedDownloadReceipt
 
         path = staging_dir / "report.pdf"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +76,7 @@ def _invoke(monkeypatch, module, argv, payload):
 
 
 def test_cli_routes_diagnostics_to_stderr_and_keeps_stdout_json(monkeypatch):
-    import src.company_wiki_adapter_cli as module
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as module
 
     stdout = io.StringIO()
     stderr = io.StringIO()
@@ -111,7 +111,7 @@ def test_cli_routes_diagnostics_to_stderr_and_keeps_stdout_json(monkeypatch):
     assert "adapter diagnostic" in stderr.getvalue()
 
 def test_cli_discover_and_fetch_emit_one_json_value(monkeypatch, tmp_path: Path):
-    import src.company_wiki_adapter_cli as module
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as module
 
     monkeypatch.setattr(module, "_build_adapter", lambda _: _FakeAdapter())
     request = {

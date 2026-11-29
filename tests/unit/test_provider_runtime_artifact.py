@@ -182,7 +182,7 @@ def _write_config(empty_cwd: Path) -> Path:
 def test_artifact_runtime_has_no_browser_or_downloader_modules(artifact):
     artifact_root, _doubles, _cwd = artifact
 
-    present = {path.name for path in (artifact_root / "src").iterdir()}
+    present = {path.name for path in (artifact_root / "src").rglob("*.py")}
     assert "browser.py" not in present
     assert "downloader.py" not in present
     assert "mapping.py" not in present
@@ -322,9 +322,9 @@ def test_artifact_discover_and_fetch_work_from_an_empty_cwd(
                 identities = {(item["run_id"], item["attempt_id"]) for item in events}
                 (run_id, attempt_id), = identities
                 assert run_id.startswith("sid-run-") and attempt_id.startswith("try-")
-                from src.feedback_publish import _canonical_run_path
+                from src.stockinfo_dl.feedback.feedback_publish import run_receipt_path
 
-                saved = json.loads(_canonical_run_path(state, run_id, attempt_id).read_bytes())
+                saved = json.loads(run_receipt_path(state, run_id, attempt_id).read_bytes())
                 assert saved["run_id"] == run_id and saved["attempt_id"] == attempt_id
     elif feedback_mode == "default":
         assert not discover_out.exists() and not fetch_out.exists()
@@ -344,9 +344,8 @@ def test_artifact_discover_and_fetch_work_from_an_empty_cwd(
         assert all(row["implementation"].startswith("src-") for row in run_receipts)
 
     # The artifact tree itself stayed read-only.
-    assert sorted(p.name for p in (artifact_root / "src").iterdir()) == sorted(
-        RUNTIME_FILES
-    )
+    source = artifact_root / "src"
+    assert sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()) == sorted(RUNTIME_FILES)
 
 
 def test_discovery_steps_separate_sibling_periods_and_keep_replay_identity(artifact, tmp_path):

@@ -3,6 +3,12 @@
 从 StockInfoDownloader (29,000 行) 重构为 ~2,300 行的精简版巨潮资讯网股票文档下载器。
 保留全部功能，仅使用 Playwright，零过度抽象。
 
+## 安装与运行
+
+在隔离环境使用 `python -m pip install .` 后，可用 `sid-batch`、`sid-cwp-adapter`、`sid-feedback-owner` 三个入口。需要浏览器模式的批量下载环境安装 `.[browser]` 后按原文档准备浏览器。CNINFO 资料接口与反馈冷读可以在没有浏览器时运行。
+
+已有工作区的 `python main.py`、`python -m src.company_wiki_adapter_cli`、`python -m src.feedback_owner` 继续保留，调用同一包的实现。指定 `--config` 时使用该文件。自然启动时没有默认 `config.json`，则使用内置默认配置。
+
 ## Quick Start
 
 ```bash

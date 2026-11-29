@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from src.stockinfo_dl.adapters.cninfo_http import CninfoHttpTransport
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -33,7 +34,7 @@ class _ChunkedResponse:
 
 
 def _budget(*, byte_limit: int, seconds: float = 10.0):
-    from src.acquisition_budget import ProviderAcquisitionBudget
+    from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
 
     return ProviderAcquisitionBudget(
         max_response_bytes=byte_limit,
@@ -43,7 +44,7 @@ def _budget(*, byte_limit: int, seconds: float = 10.0):
 
 
 def test_bounded_discovery_streams_json_and_charges_exact_response_bytes(monkeypatch):
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     body = (
         b'{"totalRecordNum":0,"announcements":[],"padding":"'
@@ -54,7 +55,7 @@ def test_bounded_discovery_streams_json_and_charges_exact_response_bytes(monkeyp
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: response)
     budget = _budget(byte_limit=len(body))
 
-    payload = CninfoAnnouncementClient()._post_json(b"page=1", budget=budget)
+    payload = CninfoHttpTransport().post_json(b"page=1", budget=budget)
 
     assert payload["totalRecordNum"] == 0
     assert len(response.read_sizes) > 1
@@ -68,8 +69,8 @@ def test_bounded_discovery_streams_json_and_charges_exact_response_bytes(monkeyp
 
 
 def test_bounded_discovery_refuses_declared_oversize_before_read(monkeypatch):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     body = b'{"totalRecordNum":0,"announcements":[]}'
     response = _ChunkedResponse(body)
@@ -77,7 +78,7 @@ def test_bounded_discovery_refuses_declared_oversize_before_read(monkeypatch):
     budget = _budget(byte_limit=len(body) - 1)
 
     with pytest.raises(AcquisitionBudgetExceeded):
-        CninfoAnnouncementClient()._post_json(b"page=1", budget=budget)
+        CninfoHttpTransport().post_json(b"page=1", budget=budget)
 
     assert response.read_sizes == []
     assert budget.response_bytes_used == 0
@@ -86,8 +87,8 @@ def test_bounded_discovery_refuses_declared_oversize_before_read(monkeypatch):
 def test_bounded_discovery_shares_bytes_across_pages_and_stops_before_next_request(
     monkeypatch,
 ):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     body = (
         b'{"totalRecordNum":0,"announcements":[],"totalpages":2,'
@@ -118,8 +119,8 @@ def test_bounded_discovery_shares_bytes_across_pages_and_stops_before_next_reque
 
 
 def test_deadline_elapsed_during_read_still_charges_returned_bytes(monkeypatch, acquisition_clock):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     response = _ChunkedResponse(b"{}")
     read = response.read
 
@@ -132,14 +133,14 @@ def test_deadline_elapsed_during_read_still_charges_returned_bytes(monkeypatch, 
     budget = _budget(byte_limit=10, seconds=1)
 
     with pytest.raises(AcquisitionBudgetExceeded):
-        CninfoAnnouncementClient()._post_json(b"page=1", budget=budget)
+        CninfoHttpTransport().post_json(b"page=1", budget=budget)
 
     assert budget.response_bytes_used == 2
 
 
 def test_bounded_pdf_stream_over_limit_removes_partial_file(monkeypatch, tmp_path: Path):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     body = b"%PDF-" + b"x" * 200
     response = _ChunkedResponse(body, content_length=False)
@@ -162,9 +163,9 @@ def test_bounded_pdf_stream_over_limit_removes_partial_file(monkeypatch, tmp_pat
 
 
 def test_bounded_pdf_success_writes_and_accounts_incrementally(monkeypatch, tmp_path: Path):
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
-    from src import constants as C
+    from src.stockinfo_dl.domain import constants as C
 
     body = b"%PDF-" + b"x" * (C.MIN_FILE_SIZE + 100)
     response = _ChunkedResponse(body, content_length=False)
@@ -186,8 +187,8 @@ def test_bounded_pdf_success_writes_and_accounts_incrementally(monkeypatch, tmp_
 
 
 def test_expired_budget_fails_before_opening_request(monkeypatch, acquisition_clock):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src.cninfo_api import CninfoAnnouncementClient
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     opener = MagicMock()
     monkeypatch.setattr("urllib.request.urlopen", opener)
@@ -195,5 +196,5 @@ def test_expired_budget_fails_before_opening_request(monkeypatch, acquisition_cl
     acquisition_clock.advance(1)
 
     with pytest.raises(AcquisitionBudgetExceeded):
-        CninfoAnnouncementClient()._post_json(b"page=1", budget=budget)
+        CninfoHttpTransport().post_json(b"page=1", budget=budget)
     opener.assert_not_called()

@@ -3,7 +3,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from src.downloader import FailedDownloadLogger
+from src.stockinfo_dl.adapters.downloader import FailedDownloadLogger
 
 
 class TestFailedDownloadLogger:

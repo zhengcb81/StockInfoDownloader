@@ -20,7 +20,7 @@ import pytest
 # 添加项目根目录到路径
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from src.models import DownloadResult
+from src.stockinfo_dl.domain.models import DownloadResult
 
 
 class PaginationHandler:

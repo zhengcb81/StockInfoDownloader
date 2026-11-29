@@ -17,13 +17,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src import constants as C
-from src.cninfo_api import (
-    CninfoAnnouncement,
-    CninfoAnnouncementClient,
-    CninfoApiError,
-    LoadState,
-)
+from src.stockinfo_dl.domain import constants as C
+from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncement, CninfoAnnouncementClient, CninfoApiError, LoadState
 
 
 # ---------------------------------------------------------------------------
@@ -132,10 +127,7 @@ class _FakeCninfoApi:
 
 
 def test_discover_returns_cninfo_identity_and_report_metadata_via_api():
-    from src.company_wiki_adapter import (
-        AdapterDiscoveryRequest,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest, StockInfoCompanyWikiAdapter
 
     api = _FakeCninfoApi(records=[_make_announcement()])
     adapter = StockInfoCompanyWikiAdapter(_StubDownloader(), cninfo_client=api)
@@ -174,10 +166,7 @@ def test_discover_returns_cninfo_identity_and_report_metadata_via_api():
 
 
 def test_discover_excludes_summary_companion_by_default_for_annual_request():
-    from src.company_wiki_adapter import (
-        AdapterDiscoveryRequest,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest, StockInfoCompanyWikiAdapter
 
     full = _make_announcement(
         announcement_id="1222881496",
@@ -207,10 +196,7 @@ def test_discover_excludes_summary_companion_by_default_for_annual_request():
 
 
 def test_discover_keeps_two_legal_full_reports_without_selecting():
-    from src.company_wiki_adapter import (
-        AdapterDiscoveryRequest,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest, StockInfoCompanyWikiAdapter
 
     full = _make_announcement(
         announcement_id="1222881496",
@@ -241,10 +227,7 @@ def test_discover_keeps_two_legal_full_reports_without_selecting():
 def test_discover_summary_excluded_and_does_not_invoke_spa_navigation():
     """Adapter discover must NOT call legacy SPA internals (_navigate, _switch_tab,
     _get_links) since the API path replaced them."""
-    from src.company_wiki_adapter import (
-        AdapterDiscoveryRequest,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest, StockInfoCompanyWikiAdapter
 
     full = _make_announcement()
     summary = _make_announcement(
@@ -284,11 +267,7 @@ def test_discover_summary_excluded_and_does_not_invoke_spa_navigation():
 
 
 def test_discover_raises_adapter_error_when_cninfo_api_raises():
-    from src.company_wiki_adapter import (
-        AdapterDiscoveryRequest,
-        AdapterError,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest, AdapterError, StockInfoCompanyWikiAdapter
 
     api = _FakeCninfoApi(
         raise_exc=CninfoApiError(
@@ -316,7 +295,7 @@ def test_discover_raises_adapter_error_when_cninfo_api_raises():
 
 def _make_candidate(adapter):
     """Discover a single BYD FY2024 full annual report via adapter."""
-    from src.company_wiki_adapter import AdapterDiscoveryRequest
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
     api = _FakeCninfoApi(records=[_make_announcement()])
     adapter._cninfo_client = api
@@ -335,7 +314,7 @@ def _make_candidate(adapter):
 
 
 def test_fetch_writes_only_allocated_staging_and_returns_hash_receipt(tmp_path):
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
 
     adapter = StockInfoCompanyWikiAdapter(
         _StubDownloader(), cninfo_client=_FakeCninfoApi()
@@ -373,10 +352,7 @@ def test_fetch_writes_only_allocated_staging_and_returns_hash_receipt(tmp_path):
 
 
 def test_fetch_rejects_non_cninfo_transport_host(tmp_path):
-    from src.company_wiki_adapter import (
-        AdapterError,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
 
     adapter = StockInfoCompanyWikiAdapter(
         _StubDownloader(), cninfo_client=_FakeCninfoApi()
@@ -399,10 +375,7 @@ def test_fetch_rejects_non_cninfo_transport_host(tmp_path):
 
 
 def test_fetch_rejects_non_pdf_payload(tmp_path):
-    from src.company_wiki_adapter import (
-        AdapterError,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
 
     adapter = StockInfoCompanyWikiAdapter(
         _StubDownloader(), cninfo_client=_FakeCninfoApi()
@@ -429,10 +402,7 @@ def test_fetch_rejects_non_pdf_payload(tmp_path):
 
 
 def test_fetch_missing_transport_url_raises(tmp_path):
-    from src.company_wiki_adapter import (
-        AdapterError,
-        StockInfoCompanyWikiAdapter,
-    )
+    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError, StockInfoCompanyWikiAdapter
     from dataclasses import replace
 
     adapter = StockInfoCompanyWikiAdapter(
@@ -473,7 +443,7 @@ def _phase2_detail_url(announcement_id: str, announcement_time: str) -> str:
     ],
 )
 def test_filing_date_handles_real_cninfo_announcement_time_formats(raw_time, expected):
-    from src.company_wiki_adapter import _filing_date
+    from src.stockinfo_dl.adapters.company_wiki_adapter import _filing_date
 
     assert _filing_date(_phase2_detail_url("1222881496", raw_time)) == expected
 
@@ -489,6 +459,6 @@ def test_filing_date_handles_real_cninfo_announcement_time_formats(raw_time, exp
     ],
 )
 def test_filing_date_returns_none_for_invalid_inputs(raw_time):
-    from src.company_wiki_adapter import _filing_date
+    from src.stockinfo_dl.adapters.company_wiki_adapter import _filing_date
 
     assert _filing_date(_phase2_detail_url("1222881496", raw_time)) is None

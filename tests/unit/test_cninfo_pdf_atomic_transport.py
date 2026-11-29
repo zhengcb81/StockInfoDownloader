@@ -10,9 +10,9 @@ import pytest
 
 pytestmark = pytest.mark.regression
 
-from src.acquisition_budget import ProviderAcquisitionBudget
-from src.cninfo_api import CninfoAnnouncementClient, CninfoApiError
-from src import feedback_files
+from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
+from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
+from src.stockinfo_dl.feedback import feedback_files
 
 
 _PDF = b"%PDF-" + b"x" * 495
@@ -50,7 +50,7 @@ def _pdf_server(body: bytes, declared: int | None):
 
 @pytest.fixture(autouse=True)
 def loopback_transport(monkeypatch):
-    monkeypatch.setattr("src.cninfo_api.TRANSPORT_HOSTS", {"127.0.0.1"})
+    monkeypatch.setattr("src.stockinfo_dl.adapters.cninfo_http.TRANSPORT_HOSTS", {"127.0.0.1"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     monkeypatch.setattr(urllib.request, "urlopen", opener.open)
 

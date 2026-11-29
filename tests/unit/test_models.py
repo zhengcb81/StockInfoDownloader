@@ -1,5 +1,5 @@
 """Unit tests for models."""
-from src.models import DownloadRequest, DownloadResult, OrgIdMapping
+from src.stockinfo_dl.domain.models import DownloadRequest, DownloadResult, OrgIdMapping
 
 
 class TestDownloadRequest:

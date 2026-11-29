@@ -27,3 +27,6 @@ htmlcov/
 # MB-SID card evidence lives in the repo's own PWF directory.
 !docs/plans/**/*.json
 !docs/plans/**/*.log
+/build/
+/dist/
+/src/*.egg-info/

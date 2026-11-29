@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from src import browser as browser_module
-from src.browser import PlaywrightBrowser
+from src.stockinfo_dl.adapters import browser as browser_module
+from src.stockinfo_dl.adapters.browser import PlaywrightBrowser
 
 
 class _DelayedMenuPage:

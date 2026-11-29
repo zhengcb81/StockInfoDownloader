@@ -1,0 +1,58 @@
+"""The owner can observe an operation without adding a feedback dependency to it."""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+
+StepRecorder = Callable[[Mapping[str, Any]], None]
+_steps: ContextVar[StepRecorder | None] = ContextVar("sid_runtime_steps", default=None)
+
+
+@contextmanager
+def capture_steps(recorder: StepRecorder | None):
+    token = _steps.set(recorder)
+    try:
+        yield
+    finally:
+        _steps.reset(token)
+
+
+def checkpoint(stage: str, state: str, **details: Any) -> None:
+    recorder = _steps.get()
+    if recorder is not None:
+        recorder({"stage": stage, "executed_state": state, **details})
+
+
+def exception_types(error: BaseException) -> list[str]:
+    original = []
+    seen = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        original.append(type(current).__name__)
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    return original
+
+
+@lru_cache(maxsize=1)
+def implementation_version() -> str:
+    """Return the complete runtime fingerprint or unknown if it cannot be read.
+
+    A source file used only for the fingerprint may be absent or temporarily
+    locked. This diagnostic metadata must never stop a healthy CLI, and a
+    partial digest must never claim to identify the running implementation.
+    """
+    try:
+        root = Path(__file__).resolve().parents[1]
+        digest = sha256()
+        for source in sorted(root.rglob("*.py")):
+            stable_name = source.relative_to(root).as_posix()
+            digest.update(stable_name.encode("utf-8") + b"\0")
+            digest.update(source.read_bytes())
+    except OSError:
+        return "unknown"
+    return "src-" + digest.hexdigest()

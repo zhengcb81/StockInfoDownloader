@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.exceptions import ConfigError
+from src.stockinfo_dl.domain.exceptions import ConfigError
 
 
 @pytest.fixture(autouse=True)
@@ -42,15 +42,15 @@ class TestMainCLI:
         mock_config = self._mock_config()
 
         with (
-            patch("main.load_config", return_value=mock_config),
-            patch("main.setup_logger"),
-            patch("main.UnifiedRunner") as MockRunner,
+            patch("src.stockinfo_dl.cli.batch_cli.load_config", return_value=mock_config),
+            patch("src.stockinfo_dl.cli.batch_cli.setup_logger"),
+            patch("src.stockinfo_dl.cli.batch_cli.UnifiedRunner") as MockRunner,
         ):
             mock_runner = MagicMock()
             MockRunner.return_value = mock_runner
 
             with patch.object(sys, "argv", ["main.py", "--companies", str(companies_file)]):
-                from main import main
+                from src.stockinfo_dl.cli.batch_cli import main
                 main()
 
             mock_runner.run_multi.assert_called_once()
@@ -70,15 +70,15 @@ class TestMainCLI:
         mock_config = self._mock_config()
 
         with (
-            patch("main.load_config", return_value=mock_config),
-            patch("main.setup_logger"),
-            patch("main.UnifiedRunner") as MockRunner,
+            patch("src.stockinfo_dl.cli.batch_cli.load_config", return_value=mock_config),
+            patch("src.stockinfo_dl.cli.batch_cli.setup_logger"),
+            patch("src.stockinfo_dl.cli.batch_cli.UnifiedRunner") as MockRunner,
         ):
             mock_runner = MagicMock()
             MockRunner.return_value = mock_runner
 
             with patch.object(sys, "argv", ["main.py", "000001", "--companies", str(companies_file)]):
-                from main import main
+                from src.stockinfo_dl.cli.batch_cli import main
                 main()
 
             mock_runner.run_single.assert_called_once_with("000001")
@@ -93,15 +93,15 @@ class TestMainCLI:
         mock_config["test_cases"] = [{"stock_code": "999999", "suffix": "research"}]
 
         with (
-            patch("main.load_config", return_value=mock_config),
-            patch("main.setup_logger"),
-            patch("main.UnifiedRunner") as MockRunner,
+            patch("src.stockinfo_dl.cli.batch_cli.load_config", return_value=mock_config),
+            patch("src.stockinfo_dl.cli.batch_cli.setup_logger"),
+            patch("src.stockinfo_dl.cli.batch_cli.UnifiedRunner") as MockRunner,
         ):
             mock_runner = MagicMock()
             MockRunner.return_value = mock_runner
 
             with patch.object(sys, "argv", ["main.py", "--companies", str(companies_file)]):
-                from main import main
+                from src.stockinfo_dl.cli.batch_cli import main
                 main()
 
             mock_runner.run_multi.assert_called_once()
@@ -118,12 +118,12 @@ class TestMainCLI:
         mock_config = self._mock_config()
 
         with (
-            patch("main.load_config", return_value=mock_config),
-            patch("main.setup_logger"),
-            patch("main.UnifiedRunner") as MockRunner,
+            patch("src.stockinfo_dl.cli.batch_cli.load_config", return_value=mock_config),
+            patch("src.stockinfo_dl.cli.batch_cli.setup_logger"),
+            patch("src.stockinfo_dl.cli.batch_cli.UnifiedRunner") as MockRunner,
         ):
             with patch.object(sys, "argv", ["main.py", "--companies", str(missing_file)]):
-                from main import main
+                from src.stockinfo_dl.cli.batch_cli import main
                 with pytest.raises(SystemExit) as stop:
                     main()
 
@@ -159,7 +159,7 @@ class TestPlanWork:
         return str(path)
 
     def test_priority_cli_stock_over_list_over_test_cases_over_companies(self, tmp_path):
-        from main import plan_work
+        from src.stockinfo_dl.cli.batch_cli import plan_work
 
         config = {
             "test_cases": [{"stock_code": "999999"}],
@@ -171,7 +171,7 @@ class TestPlanWork:
         assert plan_work(None, None, config).source == "test-cases"
 
     def test_priority_companies_over_config_stock_code(self, tmp_path):
-        from main import plan_work
+        from src.stockinfo_dl.cli.batch_cli import plan_work
 
         config = {"companies": [{"stock_code": "888888"}], "stock_code": "777777"}
         plan = plan_work(None, None, config)
@@ -180,7 +180,7 @@ class TestPlanWork:
         assert plan.progress_name == "config.json"
 
     def test_default_empty_keys_never_shadow_real_config(self, tmp_path):
-        from main import plan_work
+        from src.stockinfo_dl.cli.batch_cli import plan_work
 
         config = {
             "test_cases": [],  # injected by load_config
@@ -192,14 +192,14 @@ class TestPlanWork:
         assert plan_work(None, None, config).stock_code == "777777"
 
     def test_no_item_anywhere_is_an_empty_work_list_not_a_refusal(self, tmp_path):
-        from main import plan_work
+        from src.stockinfo_dl.cli.batch_cli import plan_work
 
         plan = plan_work(None, None, {"test_cases": [], "companies": []})
         assert plan.source == "none"
         assert plan.reason
 
     def test_comment_only_list_is_an_empty_work_list(self, tmp_path):
-        from main import plan_work
+        from src.stockinfo_dl.cli.batch_cli import plan_work
 
         path = self._companies_file(tmp_path, "# nothing here\n\n")
         plan = plan_work(None, path, {"companies": [{"stock_code": "888888"}]})
@@ -207,7 +207,7 @@ class TestPlanWork:
         assert "no entries" in plan.reason
 
     def test_missing_list_raises_typed_error_with_no_side_effect(self, tmp_path):
-        from main import plan_work
+        from src.stockinfo_dl.cli.batch_cli import plan_work
 
         with pytest.raises(ConfigError, match="Companies file not found"):
             plan_work(None, str(tmp_path / "missing.txt"), {})

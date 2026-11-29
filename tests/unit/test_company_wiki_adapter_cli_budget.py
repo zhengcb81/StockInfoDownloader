@@ -44,7 +44,7 @@ def _payload(budget=None):
 
 
 def test_cli_budgeted_success_emits_measured_usage(monkeypatch):
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     def discover(budget):
         budget.consume_response_bytes(17)
@@ -76,8 +76,8 @@ def test_cli_budgeted_success_emits_measured_usage(monkeypatch):
 def test_cli_budgeted_failure_preserves_partial_usage_and_is_not_retryable(
     monkeypatch,
 ):
-    from src.acquisition_budget import AcquisitionBudgetExceeded
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     def discover(budget):
         budget.consume_response_bytes(9)
@@ -106,7 +106,7 @@ def test_cli_budgeted_failure_preserves_partial_usage_and_is_not_retryable(
 
 
 def test_cli_rejects_malformed_budget_before_creating_provider(monkeypatch):
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     monkeypatch.setattr(
         cli, "_build_adapter", lambda _config: pytest.fail("must not build")
@@ -153,7 +153,7 @@ class _Response:
 
 
 def _real_adapter():
-    from src.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
 
     class _Mapping:
         def get_org_id(self, _stock_code):
@@ -173,7 +173,7 @@ def test_cli_budgeted_real_discovery_path_reports_http_body_bytes(
     monkeypatch,
 ):
     """No org_id on the request: identity and announcements share one budget."""
-    from src import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
 
     identity = json.dumps(
         {
@@ -226,9 +226,9 @@ def test_cli_budgeted_real_discovery_path_reports_http_body_bytes(
 
 
 def test_cli_budgeted_real_pdf_path_reports_receipt_bytes(monkeypatch, tmp_path: Path):
-    from src import constants as C
-    from src import company_wiki_adapter_cli as cli
-    from src.company_wiki_adapter import DisclosureCandidate
+    from src.stockinfo_dl.domain import constants as C
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
+    from src.stockinfo_dl.adapters.company_wiki_adapter import DisclosureCandidate
 
     body = b"%PDF-" + b"x" * (C.MIN_FILE_SIZE + 100)
     monkeypatch.setattr(

@@ -83,7 +83,7 @@ def _engine(self, request):
     return DownloadResult(success=True, downloaded_files=files, total_files=len(files))
 
 config_override = (
-    patch("src.config.load_config", side_effect=RuntimeError("offline configuration dependency failure"))
+    patch("src.stockinfo_dl.cli.config.load_config", side_effect=RuntimeError("offline configuration dependency failure"))
     if spec["unexpected_config_error"] else nullcontext()
 )
 status = 0
@@ -268,7 +268,7 @@ def _receipts(root: Path) -> list[dict]:
 
 def _cold_reconcile(root: Path, work_subdir: str = "work") -> dict:
     """Cold read of the settlement through the public ``src.feedback_owner``."""
-    from src.feedback_candidate_capture import digest
+    from src.stockinfo_dl.feedback.feedback_candidate_capture import digest
 
     row = dict(_settlement(_observations(root)))
     row.setdefault("origin_owner", OWNER)
@@ -629,7 +629,7 @@ class TestEntryReadFailures:
         content = (_state(tmp_path) / "logs" / "ordinary.log").read_text(encoding="utf-8")
         receipt = _settlement(_observations(tmp_path))
         assert receipt["run_id"] in content and receipt["attempt_id"] in content
-        assert "RuntimeError" in content and "main.py:" in content and " _main" in content
+        assert "RuntimeError" in content and "batch_cli.py:" in content and " _main" in content
         assert "offline configuration dependency failure" not in content
         assert _settlement_detail(tmp_path)["cause_chain"] == ["RuntimeError"]
         first, second = _cold_reconcile_twice(tmp_path)

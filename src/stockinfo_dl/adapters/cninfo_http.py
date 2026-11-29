@@ -1,0 +1,345 @@
+"""One HTTP and streamed file transport for CNINFO."""
+
+from __future__ import annotations
+
+from contextlib import suppress
+from http.client import IncompleteRead
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
+from urllib.parse import urlparse
+import urllib.error
+import urllib.request
+
+from ..domain import constants as C
+from ..domain.cninfo_records import CninfoApiError
+from ..feedback.feedback_files import native_path, replace_file
+from ..observability.runtime_steps import checkpoint
+from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquisitionBudget
+
+ANNOUNCEMENT_API_ENDPOINT = C.BASE_URL + "/new/hisAnnouncement/query"
+TRANSPORT_HOSTS = frozenset({"static.cninfo.com.cn", "www.cninfo.com.cn"})
+_READ_CHUNK_BYTES = 64 * 1024
+
+
+class CninfoHttpTransport:
+    """Own response deadlines, streaming, staging, and actual byte integrity."""
+
+    def __init__(self, *, user_agent: str = C.USER_AGENTS[0], timeout_seconds: float = 20.0,
+                 announcement_endpoint: str | None = None) -> None:
+        self._announcement_endpoint = announcement_endpoint or ANNOUNCEMENT_API_ENDPOINT
+        self._user_agent = user_agent
+        self._timeout = float(timeout_seconds)
+
+    def fetch_pdf(
+        self,
+        transport_url: str,
+        staging_dir: Path,
+        *,
+        expected_filename: str | None = None,
+        budget: ProviderAcquisitionBudget | None = None,
+    ) -> Path:
+        host = urlparse(transport_url).hostname
+        if host not in TRANSPORT_HOSTS:
+            raise CninfoApiError(
+                f"transport_url host not allowed: {host!r}",
+                error_code="transport_url_host_not_allowed",
+                retryable=False,
+            )
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        allocated = staging_dir.resolve(strict=True)
+        if not expected_filename:
+            expected_filename = (
+                Path(urlparse(transport_url).path).name or "document.pdf"
+            )
+        safe_name = expected_filename
+        if not safe_name.lower().endswith(".pdf"):
+            safe_name = f"{safe_name}.pdf"
+        final_path = allocated / safe_name
+        part_path: Path | None = None
+        try:
+            request = urllib.request.Request(
+                transport_url,
+                headers={
+                    "User-Agent": self._user_agent,
+                    "Accept": "application/pdf,*/*",
+                    "Referer": "https://www.cninfo.com.cn/new/disclosure/detail",
+                },
+                method="GET",
+            )
+            try:
+                if budget is not None:
+                    budget.ensure_open()
+                    if budget.remaining_response_bytes <= 0:
+                        raise AcquisitionBudgetExceeded(
+                            "acquisition response-byte budget exhausted"
+                        )
+                timeout = (
+                    self._timeout
+                    if budget is None
+                    else min(self._timeout, budget.remaining_seconds)
+                )
+                checkpoint("pdf-transport", "dispatching", sent="unknown")
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    status = response.status
+                    checkpoint("pdf-transport", "headers_received", sent="sent", http_status=status)
+                    content_type = response.headers.get("Content-Type", "")
+                    with NamedTemporaryFile(
+                        "wb", dir=native_path(allocated), prefix=".sid-", suffix=".part", delete=False
+                    ) as stream:
+                        part_path = Path(stream.name)
+                        body_size = self._copy_response(response, stream, budget)
+            except urllib.error.HTTPError as exc:
+                checkpoint("pdf-transport", "headers_received", sent="sent", http_status=exc.code)
+                raise CninfoApiError(
+                    f"transport HTTP {exc.code}: {exc.reason}",
+                    error_code="upstream_unavailable",
+                    retryable=True,
+                    http_status=exc.code,
+                ) from exc
+            except urllib.error.URLError as exc:
+                raise CninfoApiError(
+                    f"transport network: {exc.reason}",
+                    error_code="upstream_unavailable",
+                    retryable=True,
+                ) from exc
+            except TimeoutError as exc:
+                raise CninfoApiError(
+                    f"transport timeout: {exc}",
+                    error_code="upstream_timeout",
+                    retryable=True,
+                ) from exc
+            if status < 200 or status >= 300:
+                raise CninfoApiError(
+                    f"transport HTTP {status}",
+                    error_code="upstream_unavailable",
+                    retryable=True,
+                    http_status=status,
+                )
+            # Reject HTML challenge pages even with 200 status
+            if "text/html" in (content_type or "").lower():
+                raise CninfoApiError(
+                    "transport returned HTML (likely challenge/redirect page)",
+                    error_code="upstream_unavailable",
+                    retryable=True,
+                    http_status=status,
+                )
+            if body_size <= C.MIN_FILE_SIZE:
+                raise CninfoApiError(
+                    f"content too small: {body_size} bytes <= MIN_FILE_SIZE={C.MIN_FILE_SIZE}",
+                    error_code="content_too_small",
+                    retryable=False,
+                    http_status=status,
+                )
+            with part_path.open("rb") as stream:
+                prefix = stream.read(5)
+            if prefix != b"%PDF-":
+                raise CninfoApiError(
+                    "content failed PDF magic validation (expecting %PDF- prefix)",
+                    error_code="pdf_magic_invalid",
+                    retryable=False,
+                    http_status=status,
+                )
+            replace_file(part_path, final_path)
+            checkpoint("pdf-transport", "confirmed", sent="sent", files_confirmed=1)
+            return final_path
+        finally:
+            if part_path is not None:
+                with suppress(OSError):
+                    part_path.unlink(missing_ok=True)
+
+    def post_json(
+        self,
+        body_bytes: bytes,
+        *,
+        budget: ProviderAcquisitionBudget | None = None,
+    ) -> dict:
+        request = urllib.request.Request(
+            self._announcement_endpoint,
+            data=body_bytes,
+            method="POST",
+            headers={
+                "User-Agent": self._user_agent,
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "Referer": "https://www.cninfo.com.cn/new/disclosure/stock",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+        )
+        try:
+            if budget is not None:
+                budget.ensure_open()
+                if budget.remaining_response_bytes <= 0:
+                    raise AcquisitionBudgetExceeded(
+                        "acquisition response-byte budget exhausted"
+                    )
+            timeout = (
+                self._timeout
+                if budget is None
+                else min(self._timeout, budget.remaining_seconds)
+            )
+            checkpoint("api-transport", "dispatching", sent="unknown")
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = response.status
+                checkpoint("api-transport", "headers_received", sent="sent", http_status=status)
+                body = (
+                    response.read()
+                    if budget is None
+                    else self._read_bounded_response(response, budget)
+                )
+        except urllib.error.HTTPError as exc:
+            checkpoint("api-transport", "headers_received", sent="sent", http_status=exc.code)
+            if exc.code == 429:
+                raise CninfoApiError(
+                    f"API rate limited (429): {exc.reason}",
+                    error_code="rate_limited",
+                    retryable=True,
+                    http_status=429,
+                ) from exc
+            if 500 <= exc.code < 600:
+                raise CninfoApiError(
+                    f"API upstream error (HTTP {exc.code}): {exc.reason}",
+                    error_code="upstream_unavailable",
+                    retryable=True,
+                    http_status=exc.code,
+                ) from exc
+            if 400 <= exc.code < 500:
+                raise CninfoApiError(
+                    f"API client error (HTTP {exc.code}): {exc.reason}",
+                    error_code="client_error",
+                    retryable=False,
+                    http_status=exc.code,
+                ) from exc
+            raise CninfoApiError(
+                f"API HTTP {exc.code}: {exc.reason}",
+                error_code="upstream_unavailable",
+                retryable=True,
+                http_status=exc.code,
+            ) from exc
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", str(exc))
+            # URLError wraps gaierror/timeout/etc; string-sniff for DNS
+            reason_str = str(reason)
+            if "getaddrinfo" in reason_str or "name or service" in reason_str.lower():
+                raise CninfoApiError(
+                    f"API DNS failure: {reason}",
+                    error_code="upstream_unavailable",
+                    retryable=True,
+                ) from exc
+            if "timed out" in reason_str.lower():
+                raise CninfoApiError(
+                    f"API timeout: {reason}",
+                    error_code="upstream_timeout",
+                    retryable=True,
+                ) from exc
+            raise CninfoApiError(
+                f"API network: {reason}",
+                error_code="upstream_unavailable",
+                retryable=True,
+            ) from exc
+        except TimeoutError as exc:
+            raise CninfoApiError(
+                f"API timeout: {exc}",
+                error_code="upstream_timeout",
+                retryable=True,
+            ) from exc
+        if status != 200:
+            raise CninfoApiError(
+                f"API HTTP {status}",
+                error_code="upstream_unavailable",
+                retryable=True,
+                http_status=status,
+            )
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise CninfoApiError(
+                "API returned an invalid JSON response",
+                error_code="schema_drift",
+                retryable=False,
+                http_status=status,
+            ) from exc
+        if not isinstance(payload, dict):
+            raise CninfoApiError(
+                f"API root must be JSON object, got {type(payload).__name__}",
+                error_code="schema_drift",
+                retryable=False,
+                http_status=status,
+            )
+        return payload
+
+    @staticmethod
+    def _declared_length(response: Any) -> int | None:
+        raw = response.headers.get("Content-Length")
+        if raw is None:
+            return None
+        try:
+            length = int(raw)
+        except (TypeError, ValueError):
+            return None
+        return length if length >= 0 else None
+
+    @classmethod
+    def _copy_response(
+        cls,
+        response: Any,
+        destination: Any,
+        budget: ProviderAcquisitionBudget | None,
+    ) -> int:
+        declared = cls._declared_length(response)
+        if budget is not None and declared is not None and declared > budget.remaining_response_bytes:
+            raise AcquisitionBudgetExceeded(
+                "declared response size exceeds remaining response-byte budget"
+            )
+        total = 0
+        while declared is None or total < declared:
+            requested = _READ_CHUNK_BYTES
+            if declared is not None:
+                requested = min(requested, declared - total)
+            if budget is not None:
+                budget.ensure_open()
+                requested = min(requested, budget.remaining_response_bytes)
+                if requested <= 0:
+                    # Probing for EOF without a declared length would exceed the cap.
+                    raise AcquisitionBudgetExceeded(
+                        "response-byte budget exhausted before body completion"
+                    )
+            try:
+                chunk = response.read(requested)
+            except IncompleteRead as exc:
+                if budget is not None:
+                    budget.consume_response_bytes(len(exc.partial))
+                raise CninfoApiError(
+                    "response body was truncated",
+                    error_code="upstream_unavailable",
+                    retryable=True,
+                ) from exc
+            if not chunk:
+                break
+            if budget is not None:
+                if len(chunk) > requested:
+                    raise AcquisitionBudgetExceeded(
+                        "provider transport returned more bytes than requested"
+                    )
+                budget.consume_response_bytes(len(chunk))
+            destination.write(chunk)
+            total += len(chunk)
+        if declared is not None and total != declared:
+            raise CninfoApiError(
+                "response ended before declared Content-Length",
+                error_code="upstream_unavailable",
+                retryable=True,
+            )
+        return total
+
+    @classmethod
+    def _read_bounded_response(
+        cls, response: Any, budget: ProviderAcquisitionBudget
+    ) -> bytes:
+        from io import BytesIO
+
+        buffer = BytesIO()
+        cls._copy_response(response, buffer, budget)
+        return buffer.getvalue()
