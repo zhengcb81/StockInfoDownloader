@@ -32,12 +32,23 @@ _YEAR_TOKEN = r"(?:19|20)\d{2}"
 _YEAR_RE = re.compile(
     rf"(?<!\d)({_YEAR_TOKEN})(?=年|[一二三四1-4]季|[Qq][1-4]|半年|中报|中期)"
 )
+# A period that spans two years ("2024-2025年年度报告") has no single fiscal
+# year; taking either end would be a guess.
+_REPORT_TOKEN = (
+    r"(?:年度报告|年报|半年度报告|半年报|中期报告|中报"
+    r"|(?:第)?[一二三四1-4]?(?:季度报告|季报))"
+)
+_YEAR_RANGE_RE = re.compile(
+    rf"(?<!\d)({_YEAR_TOKEN})\s*[-–—~～至]\s*({_YEAR_TOKEN})"
+    rf"(?=年?{_REPORT_TOKEN})"
+)
 _QUARTER_RE = re.compile(r"(?:第)?([一二三四1234])(?:季度报告|季报)|[Qq]([1-4])")
 _QUARTER_NUMBERS = dict(zip("一二三四1234", "12341234"))
 
 _AMENDED_TOKENS = ("修订", "更正", "更新后", "修正版")
 
-_SEMI_TOKENS = ("半年度报告", "半年报", "中期报告", "中报")
+# ``中报`` must not fire inside "中报告"; 中期报告 is matched separately.
+_SEMI_RE = re.compile(r"半年度报告|半年报|中期报告|中报(?!告)")
 _ANNUAL_TOKENS = ("年度报告", "年报")
 _QUARTER_TOKENS = ("季度报告", "季报")
 
@@ -72,7 +83,7 @@ class ReportMetadata:
     form_type: str
     fiscal_period: str
     amended: bool
-    year_basis: str  # "title" / "category_and_filing_date" / "unknown"
+    year_basis: str  # "title" / "category_and_filing_date" / "ambiguous_year_range" / "unknown"
     year_evidence: str | None = None
 
     def as_tuple(self) -> tuple[str, int | None, str, str, bool]:
@@ -125,6 +136,19 @@ def resolve_report_metadata(
     compact = _compact(title)
     kind, form_type, period = _classify(compact)
     amended = any(token in compact for token in _AMENDED_TOKENS)
+    year_range = _YEAR_RANGE_RE.search(compact)
+    if year_range is not None and year_range.group(1) != year_range.group(2):
+        return ReportMetadata(
+            document_kind=kind,
+            fiscal_year=None,
+            form_type=form_type,
+            fiscal_period=period,
+            amended=amended,
+            year_basis="ambiguous_year_range",
+            year_evidence=(
+                f"title_year_range={year_range.group(1)}-{year_range.group(2)}"
+            ),
+        )
     year_match = _YEAR_RE.search(compact)
     if year_match is not None:
         return ReportMetadata(
@@ -168,7 +192,7 @@ def _compact(title: str) -> str:
 
 
 def _classify(compact: str) -> tuple[str, str, str]:
-    if any(token in compact for token in _SEMI_TOKENS):
+    if _SEMI_RE.search(compact) is not None:
         return "semi_annual_report", "interim_report", "H1"
     quarter = _QUARTER_RE.search(compact)
     if quarter is not None:
@@ -209,6 +233,8 @@ def _attribute_year(
 
 
 def _parse_filing_date(value: str) -> date | None:
+    if not isinstance(value, str):
+        return None
     text = value.strip().replace("/", "-")
     if re.fullmatch(r"\d{8}", text):
         text = f"{text[:4]}-{text[4:6]}-{text[6:]}"

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
@@ -67,6 +68,12 @@ _EXPECTED = {
         ("9100000008", "quarterly_report", 2025, "quarterly_report", "Q1", False),
     ],
 }
+
+
+def _cninfo_ms(year: int, month: int, day: int) -> int:
+    """China disclosure date (UTC+08:00) as CNINFO epoch milliseconds."""
+    moment = datetime(year, month, day, 9, tzinfo=timezone(timedelta(hours=8)))
+    return int(moment.timestamp() * 1000)
 
 
 def _identity_page() -> bytes:
@@ -293,6 +300,26 @@ def test_public_discover_never_fabricates_the_unknown_period(tmp_path, loopback)
             ("quarterly_report", 2024, "quarterly_report", "Q3", False),
         ),
         (
+            "示例公司2024年第四季度报告",
+            ("quarterly_report", 2024, "quarterly_report", "Q4", False),
+        ),
+        (
+            "示例公司２０２４年年度报告",
+            ("annual_report", 2024, "annual_report", "FY", False),
+        ),
+        (
+            "示例公司２０２４Ｑ３报告",
+            ("quarterly_report", 2024, "quarterly_report", "Q3", False),
+        ),
+        (
+            "2024-2025年年度报告",
+            ("annual_report", None, "annual_report", "FY", False),
+        ),
+        (
+            "示例公司关于投资者关系活动记录表中报告的公告",
+            ("other", None, "other", "UNKNOWN", False),
+        ),
+        (
             "示例公司2024年报",
             ("annual_report", 2024, "annual_report", "FY", False),
         ),
@@ -378,6 +405,8 @@ def test_explicit_title_year_wins_over_the_publication_date():
         ("中期报告", "category_bndbg_szsh", "2025-07-01", 2025, "H1"),
         ("第一季度报告", "quarterly_report", "2025-04-01", 2025, "Q1"),
         ("第一季度报告", "category_yjdbg_szsh", "2025-04-28", 2025, "Q1"),
+        ("第一季度报告", "quarterly_report", "20250428", 2025, "Q1"),
+        ("第一季度报告", "quarterly_report", "2025/04/28", 2025, "Q1"),
         ("第三季度报告", "quarterly_report", "2025-10-31", 2025, "Q3"),
     ],
 )
@@ -393,7 +422,7 @@ def test_category_and_date_fallback_keeps_its_basis(
     assert (resolved.fiscal_year, resolved.fiscal_period) == (year, period)
     assert resolved.year_basis == "category_and_filing_date"
     assert resolved.year_evidence is not None
-    assert f"filing_date={filing_date}" in resolved.year_evidence
+    assert "filing_date=" in resolved.year_evidence
     assert "window=" in resolved.year_evidence
 
 
@@ -408,6 +437,9 @@ def test_category_and_date_fallback_keeps_its_basis(
         ("第三季度报告", "quarterly_report", "2025-11-03"),
         # the quarter itself is unknown, so no unique attribution exists.
         ("季度报告", "quarterly_report", "2025-04-28"),
+        # Q2/Q4 have no statutory disclosure window, so no unique year exists.
+        ("第二季度报告", "quarterly_report", "2025-06-30"),
+        ("第四季度报告", "quarterly_report", "2026-01-31"),
         # an amendment may restate an older year; the filing date cannot decide it.
         ("年度报告（更正）", "annual_report", "2025-03-20"),
         # the authoritative category disagrees with the title kind.
@@ -427,6 +459,54 @@ def test_uniqueness_failure_keeps_the_year_unknown(title, category, filing_date)
     assert resolved.fiscal_year is None
     assert resolved.year_basis == "unknown"
     assert resolved.year_evidence is None
+
+
+def test_cross_year_title_range_stays_unknown():
+    from stockinfo_dl.domain.report_metadata import resolve_report_metadata
+
+    resolved = resolve_report_metadata("2024-2025年年度报告")
+
+    assert resolved.fiscal_year is None
+    assert resolved.year_basis == "ambiguous_year_range"
+    assert "2024-2025" in resolved.year_evidence
+
+
+def test_exact_mode_uses_the_same_category_and_date_fallback():
+    from stockinfo_dl.domain.cninfo_records import filter_page
+
+    payload = {
+        "totalRecordNum": 1,
+        "totalpages": 1,
+        "hasMore": False,
+        "announcements": [
+            {
+                "adjunctType": "PDF",
+                "adjunctUrl": "finalpage/2025-04-28/9200000001.PDF",
+                "announcementId": "9200000001",
+                "announcementTime": _cninfo_ms(2025, 4, 28),
+                "announcementTitle": "示例公司第一季度报告",
+                "orgId": _ORG,
+                "secCode": _SEC,
+                "secName": _NAME,
+            }
+        ],
+    }
+
+    records, _state, _meta = filter_page(
+        payload,
+        stock_code=_SEC,
+        document_kind="quarterly_report",
+        fiscal_year=2025,
+    )
+    assert [record.announcement_id for record in records] == ["9200000001"]
+
+    wrong_year, _state, _meta = filter_page(
+        payload,
+        stock_code=_SEC,
+        document_kind="quarterly_report",
+        fiscal_year=2024,
+    )
+    assert wrong_year == []
 
 
 def test_body_only_year_is_not_invented():
