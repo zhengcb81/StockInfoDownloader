@@ -11,7 +11,7 @@
 | 旧版 SHA | `f7b5493121ebd5cd0bb730b21800bc6894b81f65`（`v2-clean-rewrite` 发布头，远端读回一致） |
 | 首轮源码提交 | `e035a738251ace9f30fad2852590b2a4cb1a39f6`（首轮独审 APPROVED） |
 | **最终源码 SHA** | **`3ae88674458697c8957eb99f368d41a583825054`**（复审 F1/F2/F3/F5 返修） |
-| 证据提交 | 本文件所在 docs 提交（分支 HEAD；`git log -- docs/plans/s6-p3-09-sid/review/p3-r09/sid-g07/handoff.md` 可定位） |
+| 证据提交 | `84b3b1fa08dcc5cd96b053d88d6158a7a7c66546`（本文件及其 evidence 随该提交入库；远端候选分支已读回同一 SHA） |
 | 分支/PR | `codex/s6-p3-r09-sid-remediation`；本 harness 推送同名远端候选分支，未开 PR |
 | 是否已入主线 | **否**。未合并 `v2-clean-rewrite`；由 ROOT 签收并协调合并 |
 
@@ -144,5 +144,6 @@ PYTHONPATH=.../src python -B -m pytest -q \
 
 ## 12. 复验与临时根
 
-- 复验临时根：`C:/Temp/s6a/sid-r09-g07`（venv、wheel、receipt、review receipts）。交接后清理；仓库内 `build/`、`dist/` 均为 gitignore 的构建残留。
-- 工作树：源码与测试已提交，`git status` 仅剩本 docs 交接目录。
+- 复验临时根：`C:/Temp/s6a/sid-r09-g07`（venv、wheel、receipt、review receipts）。散落的重复 junit/日志/tar 已清；剩余为三个一次性 venv、两份 `git archive` 构建树（含 `--keep-temp` 的 `build/` 残留）与探针目录，均为可弃产物，留待随 `C:/Temp/s6a` 一起人工清理（沙箱对批量递归删除有保护阈值，不宜自动清）。
+- 仓库内 `build/`、`dist/` 为 gitignore 的构建残留，不随提交。
+- 工作树：源码、测试与交接文档全部提交，`git status` 干净。
