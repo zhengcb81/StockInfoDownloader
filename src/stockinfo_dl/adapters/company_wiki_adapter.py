@@ -234,14 +234,19 @@ class StockInfoCompanyWikiAdapter:
                     continue
                 if record.filing_date > as_of_date:
                     continue
-            kind, year, form_type, fiscal_period, amended = _report_metadata(title)
+            kind, year, form_type, fiscal_period, amended = _report_metadata(
+                title,
+                category=request.document_kind,
+                filing_date=record.filing_date,
+            )
             # Defense-in-depth: API client already filtered on kind+year, but
             # the adapter re-validates to make double-distance from upstream
             # schema drift.
             if kind != request.document_kind:
                 continue
             if year is None:
-                # Never invent a fiscal year the announcement does not state;
+                # Never invent a fiscal year the announcement does not state
+                # and its category + filing date cannot uniquely attribute;
                 # exact mode equally rejects it because its year is mandatory.
                 continue
             if not latest and year != request.fiscal_year:

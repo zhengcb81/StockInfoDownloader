@@ -134,7 +134,11 @@ def filter_page(
         parsed = parse_announcement(record, stock_code=stock_code)
         if parsed is None:
             continue
-        kind, year, _form_type, _period, _amended = report_metadata(parsed.title)
+        kind, year, _form_type, _period, _amended = report_metadata(
+            parsed.title,
+            category=document_kind,
+            filing_date=parsed.filing_date,
+        )
         if year != fiscal_year or kind != document_kind:
             continue
         out.append(parsed)
@@ -182,7 +186,11 @@ def filter_latest_page(
         parsed = parse_announcement(record, stock_code=stock_code)
         if parsed is None:
             continue
-        kind, year, form, period, _amended = report_metadata(parsed.title)
+        kind, year, form, period, _amended = report_metadata(
+            parsed.title,
+            category=document_kind,
+            filing_date=parsed.filing_date,
+        )
         if kind != document_kind or year is None:
             continue
         if parsed.filing_date > cutoff:

@@ -1,0 +1,65 @@
+{
+  "__provenance__": {
+    "captured_at_utc": "2026-12-02T20:30:00Z",
+    "real": false,
+    "synthetic": true,
+    "label": "s6_sid_g07_annual_titles",
+    "notes": "Schema-shaped local stand-in for SID-G07. No network capture; announcementTime values are the China disclosure dates encoded as UTC epoch milliseconds. Extra synthetic boundary rows exercise the public discover result for Q tokens, multi-year titles and undated amendments.",
+    "request_params": {
+      "category": "category_ndbg_szsh",
+      "column": "sse",
+      "isHLtitle": "true",
+      "pageNum": "1",
+      "pageSize": "30",
+      "seDate": "2024-01-01~2026-04-01",
+      "stock": "600000,gshk0001211",
+      "tabName": "fulltext"
+    },
+    "secret_scan": "0 issues"
+  },
+  "totalRecordNum": 4,
+  "totalpages": 1,
+  "hasMore": false,
+  "announcements": [
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-06-10/9100000001.PDF",
+      "announcementId": "9100000001",
+      "announcementTime": 1749517200000,
+      "announcementTitle": "示例公司2024年年度报告（修订版）",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-03-26/9100000002.PDF",
+      "announcementId": "9100000002",
+      "announcementTime": 1742950800000,
+      "announcementTitle": "示例公司2024　年年度报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2026-03-20/9100000003.PDF",
+      "announcementId": "9100000003",
+      "announcementTime": 1773968400000,
+      "announcementTitle": "示例公司2025年年度报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2026-03-20/9100000010.PDF",
+      "announcementId": "9100000010",
+      "announcementTime": 1773968400000,
+      "announcementTitle": "示例Q3集团2025年年度报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    }
+  ]
+}

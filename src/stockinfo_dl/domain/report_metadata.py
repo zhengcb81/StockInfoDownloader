@@ -8,42 +8,245 @@ the adapter, the downloader, the browser or Playwright.
 This module is the single owner of that decision.  ``src.cninfo_api`` (lower
 layer) and ``src.company_wiki_adapter`` (upper layer) both import *down* into
 it, so the dependency direction stays API → domain ← adapter.
+
+A title may omit the fiscal year (``"第一季度报告"``).  The year is then
+attributed only from the authoritative category the caller queried *and* the
+official announcement date, and only inside that report kind's statutory
+disclosure window; otherwise it stays unknown.  ``resolve_report_metadata``
+returns the basis next to the five legacy values so callers can audit the
+decision instead of trusting a bare number.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import date
 
-__all__ = ["report_metadata"]
+__all__ = ["ReportMetadata", "report_metadata", "resolve_report_metadata"]
 
-# Read an explicitly stated fiscal year, including archival announcements.
-_YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?=年)")
+# A title year must be anchored to a report/period marker.  A bare four-digit
+# number (announcement serial, price, stock code) is not a fiscal year.
+_YEAR_TOKEN = r"(?:19|20)\d{2}"
+# Compact Q notation denotes a filing period only before a report word or
+# at the end of a title. Reject the Q1 prefix of Q10 and Q3 in an issuer name.
+_SHORT_QUARTER = r"[Qq][1-4](?=季度|季报|财报|报告|$)"
+_YEAR_RE = re.compile(
+    rf"(?<!\d)({_YEAR_TOKEN})(?=年|[一二三四1-4]季|{_SHORT_QUARTER}|半年|中报|中期)"
+)
+# A period that spans two years ("2024-2025年年度报告") has no single fiscal
+# year; taking either end would be a guess.
+_REPORT_TOKEN = (
+    r"(?:年度报告|年报|半年度报告|半年报|中期报告|中报"
+    r"|(?:第)?[一二三四1-4]?(?:季度报告|季报)"
+    rf"|{_SHORT_QUARTER})"
+)
+_YEAR_RANGE_RE = re.compile(
+    rf"(?<!\d)({_YEAR_TOKEN})年?\s*[-–—~～至]\s*({_YEAR_TOKEN})"
+    rf"(?=年?{_REPORT_TOKEN})"
+)
 _QUARTER_RE = re.compile(r"(?:第)?([一二三四1234])(?:季度报告|季报)")
+_SHORT_QUARTER_RE = re.compile(_SHORT_QUARTER)
 _QUARTER_NUMBERS = dict(zip("一二三四1234", "12341234"))
 
-_AMENDED_TOKENS = ("修订", "更正", "更新后", "修正版")
+_AMENDED_TOKENS = ("修订", "更正", "更新后", "修正版", "调整后")
+
+# ``中报`` must not fire inside "中报告"; 中期报告 is matched separately.
+_SEMI_RE = re.compile(r"半年度报告|半年报|中期报告|中报(?!告)")
+_ANNUAL_TOKENS = ("年度报告", "年报")
+_QUARTER_TOKENS = ("季度报告", "季报")
+
+# Normalized kind for the official CNINFO category tokens, so a caller may
+# pass either the category it queried or the kind it already normalized.
+_CATEGORY_KINDS = {
+    "category_ndbg_szsh": "annual_report",
+    "category_bndbg_szsh": "semi_annual_report",
+    "category_yjdbg_szsh": "quarterly_report",
+    "category_sjdbg_szsh": "quarterly_report",
+}
+
+# (start month/day, end month/day, fiscal-year offset from the filing year)
+# inside the statutory disclosure window.  A filing outside the window can be
+# a late or amended report from another year, so it proves no unique year.
+_DISCLOSURE_WINDOWS: dict[
+    tuple[str, str], tuple[tuple[int, int], tuple[int, int], int]
+] = {
+    ("annual_report", "FY"): ((1, 1), (4, 30), -1),
+    ("semi_annual_report", "H1"): ((7, 1), (8, 31), 0),
+    ("quarterly_report", "Q1"): ((4, 1), (4, 30), 0),
+    ("quarterly_report", "Q3"): ((10, 1), (10, 31), 0),
+}
 
 
-def report_metadata(title: str) -> tuple[str, int | None, str, str, bool]:
+@dataclass(frozen=True)
+class ReportMetadata:
+    """One title decision plus the basis of any year attribution."""
+
+    document_kind: str
+    fiscal_year: int | None
+    form_type: str
+    fiscal_period: str
+    amended: bool
+    year_basis: str  # "title" / "category_and_filing_date" / "ambiguous_year_range" / "unknown"
+    year_evidence: str | None = None
+
+    def as_tuple(self) -> tuple[str, int | None, str, str, bool]:
+        """The legacy five-value shape kept for existing callers."""
+        return (
+            self.document_kind,
+            self.fiscal_year,
+            self.form_type,
+            self.fiscal_period,
+            self.amended,
+        )
+
+
+def report_metadata(
+    title: str,
+    *,
+    category: str | None = None,
+    filing_date: str | None = None,
+) -> tuple[str, int | None, str, str, bool]:
     """Classify an announcement title.
 
     Returns ``(document_kind, fiscal_year, form_type, fiscal_period, amended)``.
 
     ``document_kind`` is one of ``annual_report`` / ``semi_annual_report`` /
     ``quarterly_report`` / ``other``; ``fiscal_year`` is ``None`` when the title
-    does not state one (callers must never invent it); ``fiscal_period`` is
+    does not state one and ``category`` + ``filing_date`` cannot uniquely
+    attribute it (callers must never invent it); ``fiscal_period`` is
     ``FY`` / ``H1`` / ``Q1`` through ``Q4`` / ``UNKNOWN``.
     """
-    compact = "".join(title.split())
-    year_match = _YEAR_RE.search(compact)
-    fiscal_year = int(year_match.group(1)) if year_match else None
+    return resolve_report_metadata(
+        title, category=category, filing_date=filing_date
+    ).as_tuple()
+
+
+def resolve_report_metadata(
+    title: str,
+    *,
+    category: str | None = None,
+    filing_date: str | None = None,
+) -> ReportMetadata:
+    """Classify one title and record where its fiscal year came from.
+
+    ``category`` is the authoritative category the caller queried: either the
+    normalized document kind or the official ``category_*`` token.  It is used
+    only to attribute a year the title did not state; it never overrides the
+    title's own kind or period.  An amended title never falls back: an
+    amendment may restate any earlier year, so its filing date alone proves
+    nothing.
+    """
+    compact = _compact(title)
+    kind, form_type, period = _classify(compact)
     amended = any(token in compact for token in _AMENDED_TOKENS)
-    if any(token in compact for token in ("半年度报告", "半年报")):
-        return "semi_annual_report", fiscal_year, "interim_report", "H1", amended
+    year_range = _YEAR_RANGE_RE.search(compact)
+    if year_range is not None and year_range.group(1) != year_range.group(2):
+        return ReportMetadata(
+            document_kind=kind,
+            fiscal_year=None,
+            form_type=form_type,
+            fiscal_period=period,
+            amended=amended,
+            year_basis="ambiguous_year_range",
+            year_evidence=(
+                f"title_year_range={year_range.group(1)}-{year_range.group(2)}"
+            ),
+        )
+    year_match = _YEAR_RE.search(compact)
+    if year_match is not None:
+        return ReportMetadata(
+            document_kind=kind,
+            fiscal_year=int(year_match.group(1)),
+            form_type=form_type,
+            fiscal_period=period,
+            amended=amended,
+            year_basis="title",
+        )
+    # An amendment can restate any earlier year, so the filing date alone
+    # proves nothing for it; only an unamended title may be dated by category.
+    attributed = None
+    if not amended:
+        attributed = _attribute_year(kind, period, category, filing_date)
+    if attributed is None:
+        return ReportMetadata(
+            document_kind=kind,
+            fiscal_year=None,
+            form_type=form_type,
+            fiscal_period=period,
+            amended=amended,
+            year_basis="unknown",
+        )
+    year, evidence = attributed
+    return ReportMetadata(
+        document_kind=kind,
+        fiscal_year=year,
+        form_type=form_type,
+        fiscal_period=period,
+        amended=amended,
+        year_basis="category_and_filing_date",
+        year_evidence=evidence,
+    )
+
+
+def _compact(title: str) -> str:
+    # NFKC folds full-width spaces/digits; split() then removes every run of
+    # whitespace so ``2024　年`` and ``2024 年`` behave like ``2024年``.
+    return "".join(unicodedata.normalize("NFKC", title).split())
+
+
+def _classify(compact: str) -> tuple[str, str, str]:
+    if _SEMI_RE.search(compact) is not None:
+        return "semi_annual_report", "interim_report", "H1"
     quarter = _QUARTER_RE.search(compact)
-    if quarter is not None or "季度报告" in compact:
-        period = "Q" + _QUARTER_NUMBERS[quarter[1]] if quarter is not None else "UNKNOWN"
-        return "quarterly_report", fiscal_year, "quarterly_report", period, amended
-    if any(token in compact for token in ("年度报告", "年报")):
-        return "annual_report", fiscal_year, "annual_report", "FY", amended
-    return "other", fiscal_year, "other", "UNKNOWN", amended
+    if quarter is not None:
+        return "quarterly_report", "quarterly_report", "Q" + _QUARTER_NUMBERS[quarter[1]]
+    annual = any(token in compact for token in _ANNUAL_TOKENS)
+    abbreviated = _SHORT_QUARTER_RE.search(compact)
+    if abbreviated is not None and not annual:
+        return "quarterly_report", "quarterly_report", abbreviated[0].upper()
+    if any(token in compact for token in _QUARTER_TOKENS):
+        return "quarterly_report", "quarterly_report", "UNKNOWN"
+    if annual:
+        return "annual_report", "annual_report", "FY"
+    return "other", "other", "UNKNOWN"
+
+
+def _attribute_year(
+    kind: str,
+    period: str,
+    category: str | None,
+    filing_date: str | None,
+) -> tuple[int, str] | None:
+    if category is None or filing_date is None:
+        return None
+    if _CATEGORY_KINDS.get(category, category) != kind:
+        return None
+    window = _DISCLOSURE_WINDOWS.get((kind, period))
+    if window is None:
+        return None
+    filed = _parse_filing_date(filing_date)
+    if filed is None:
+        return None
+    start, end, offset = window
+    if not start <= (filed.month, filed.day) <= end:
+        return None
+    evidence = (
+        f"category={category};filing_date={filed.isoformat()};"
+        f"window={filed.year:04d}-{start[0]:02d}-{start[1]:02d}"
+        f"..{filed.year:04d}-{end[0]:02d}-{end[1]:02d}"
+    )
+    return filed.year + offset, evidence
+
+
+def _parse_filing_date(value: str) -> date | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("/", "-")
+    if re.fullmatch(r"\d{8}", text):
+        text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None

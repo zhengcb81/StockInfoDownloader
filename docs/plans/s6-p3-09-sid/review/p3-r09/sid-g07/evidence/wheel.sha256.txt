@@ -1,0 +1,1 @@
+b5e2688e38a6520b8d626e67b76687141c32dcb832cdd75affdf44c387b32c11  stockinfo_dl_simple-2.0.0-py3-none-any.whl

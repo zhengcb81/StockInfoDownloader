@@ -1,0 +1,169 @@
+{
+  "gate_id": "SID-G07",
+  "executable": "C:\\Temp\\s6a\\sid-r09-g07\\venv-final\\Scripts\\sid-cwp-adapter.exe",
+  "cwd": "outside every source tree (run/<kind>)",
+  "pythonpath": "C:\\Temp\\s6a\\sid-r09-g07\\wheel-root-final\\wheel-src\\tests\\fixtures\\g5_provider",
+  "installed_package": "C:\\Temp\\s6a\\sid-r09-g07\\venv-final\\Lib\\site-packages\\stockinfo_dl\\__init__.py",
+  "wheel": "C:\\Temp\\s6a\\sid-r09-g07\\dist-final\\stockinfo_dl_simple-2.0.0-py3-none-any.whl",
+  "wheel_sha256": "b5e2688e38a6520b8d626e67b76687141c32dcb832cdd75affdf44c387b32c11",
+  "cases": [
+    {
+      "document_kind": "annual_report",
+      "exit_code": 0,
+      "observed": [
+        [
+          "9100000001",
+          "annual_report",
+          2024,
+          "annual_report",
+          "FY",
+          true
+        ],
+        [
+          "9100000002",
+          "annual_report",
+          2024,
+          "annual_report",
+          "FY",
+          false
+        ],
+        [
+          "9100000003",
+          "annual_report",
+          2025,
+          "annual_report",
+          "FY",
+          false
+        ]
+      ],
+      "stderr": ""
+    },
+    {
+      "document_kind": "semi_annual_report",
+      "exit_code": 0,
+      "observed": [
+        [
+          "9100000004",
+          "semi_annual_report",
+          2024,
+          "interim_report",
+          "H1",
+          false
+        ],
+        [
+          "9100000005",
+          "semi_annual_report",
+          2025,
+          "interim_report",
+          "H1",
+          false
+        ]
+      ],
+      "stderr": ""
+    },
+    {
+      "document_kind": "quarterly_report",
+      "exit_code": 0,
+      "observed": [
+        [
+          "9100000006",
+          "quarterly_report",
+          2024,
+          "quarterly_report",
+          "Q1",
+          false
+        ],
+        [
+          "9100000007",
+          "quarterly_report",
+          2024,
+          "quarterly_report",
+          "Q3",
+          false
+        ],
+        [
+          "9100000008",
+          "quarterly_report",
+          2025,
+          "quarterly_report",
+          "Q1",
+          false
+        ]
+      ],
+      "stderr": ""
+    }
+  ],
+  "expected": {
+    "annual_report": [
+      [
+        "9100000001",
+        "annual_report",
+        2024,
+        "annual_report",
+        "FY",
+        true
+      ],
+      [
+        "9100000002",
+        "annual_report",
+        2024,
+        "annual_report",
+        "FY",
+        false
+      ],
+      [
+        "9100000003",
+        "annual_report",
+        2025,
+        "annual_report",
+        "FY",
+        false
+      ]
+    ],
+    "semi_annual_report": [
+      [
+        "9100000004",
+        "semi_annual_report",
+        2024,
+        "interim_report",
+        "H1",
+        false
+      ],
+      [
+        "9100000005",
+        "semi_annual_report",
+        2025,
+        "interim_report",
+        "H1",
+        false
+      ]
+    ],
+    "quarterly_report": [
+      [
+        "9100000006",
+        "quarterly_report",
+        2024,
+        "quarterly_report",
+        "Q1",
+        false
+      ],
+      [
+        "9100000007",
+        "quarterly_report",
+        2024,
+        "quarterly_report",
+        "Q3",
+        false
+      ],
+      [
+        "9100000008",
+        "quarterly_report",
+        2025,
+        "quarterly_report",
+        "Q1",
+        false
+      ]
+    ]
+  },
+  "failures": []
+}

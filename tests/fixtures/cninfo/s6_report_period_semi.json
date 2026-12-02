@@ -1,0 +1,45 @@
+{
+  "__provenance__": {
+    "captured_at_utc": "2026-12-02T20:30:00Z",
+    "real": false,
+    "synthetic": true,
+    "label": "s6_sid_g07_semi_annual_titles",
+    "notes": "Schema-shaped local stand-in for SID-G07. No network capture; announcementTime values are the China disclosure dates encoded as UTC epoch milliseconds.",
+    "request_params": {
+      "category": "category_bndbg_szsh",
+      "column": "sse",
+      "isHLtitle": "true",
+      "pageNum": "1",
+      "pageSize": "30",
+      "seDate": "2024-01-01~2026-04-01",
+      "stock": "600000,gshk0001211",
+      "tabName": "fulltext"
+    },
+    "secret_scan": "0 issues"
+  },
+  "totalRecordNum": 2,
+  "totalpages": 1,
+  "hasMore": false,
+  "announcements": [
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2024-08-20/9100000004.PDF",
+      "announcementId": "9100000004",
+      "announcementTime": 1724115600000,
+      "announcementTitle": "示例公司2024年中报",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-08-15/9100000005.PDF",
+      "announcementId": "9100000005",
+      "announcementTime": 1755219600000,
+      "announcementTitle": "示例公司2025中期报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    }
+  ]
+}
