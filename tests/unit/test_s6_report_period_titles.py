@@ -57,6 +57,7 @@ _EXPECTED = {
         ("9100000001", "annual_report", 2024, "annual_report", "FY", True),
         ("9100000002", "annual_report", 2024, "annual_report", "FY", False),
         ("9100000003", "annual_report", 2025, "annual_report", "FY", False),
+        ("9100000010", "annual_report", 2025, "annual_report", "FY", False),
     ],
     "semi_annual_report": [
         ("9100000004", "semi_annual_report", 2024, "interim_report", "H1", False),
@@ -258,7 +259,8 @@ def test_public_discover_never_fabricates_the_unknown_period(tmp_path, loopback)
 
     assert proc.returncode == 0, proc.stderr
     candidates = json.loads(proc.stdout)["candidates"]
-    assert "9100000009" not in {item["provider_document_id"] for item in candidates}
+    unknown = {"9100000009", "9100000011", "9100000012", "9100000013"}
+    assert unknown.isdisjoint(item["provider_document_id"] for item in candidates)
     # Every emitted candidate carries a real quarter; the unknown one is absent
     # instead of being given an invented Q or year.
     assert {item["fiscal_period"] for item in candidates} == {"Q1", "Q3"}
@@ -422,7 +424,8 @@ def test_category_and_date_fallback_keeps_its_basis(
     assert (resolved.fiscal_year, resolved.fiscal_period) == (year, period)
     assert resolved.year_basis == "category_and_filing_date"
     assert resolved.year_evidence is not None
-    assert "filing_date=" in resolved.year_evidence
+    expected_date = "2025-04-28" if filing_date in {"20250428", "2025/04/28"} else filing_date
+    assert f"filing_date={expected_date};" in resolved.year_evidence
     assert "window=" in resolved.year_evidence
 
 
@@ -442,6 +445,8 @@ def test_category_and_date_fallback_keeps_its_basis(
         ("第四季度报告", "quarterly_report", "2026-01-31"),
         # an amendment may restate an older year; the filing date cannot decide it.
         ("年度报告（更正）", "annual_report", "2025-03-20"),
+        ("第一季度报告（调整后）", "quarterly_report", "2025-04-28"),
+        ("Q10报告", "quarterly_report", "2025-04-28"),
         # the authoritative category disagrees with the title kind.
         ("年度报告", "quarterly_report", "2025-04-28"),
         # no date, or an unusable date.
@@ -461,10 +466,21 @@ def test_uniqueness_failure_keeps_the_year_unknown(title, category, filing_date)
     assert resolved.year_evidence is None
 
 
-def test_cross_year_title_range_stays_unknown():
+@pytest.mark.parametrize(
+    "title, period",
+    [
+        ("2024-2025年年度报告", "FY"),
+        ("2024年—2025年年度报告", "FY"),
+        ("2024-2025Q3报告", "Q3"),
+        ("2024年-2025年中报", "H1"),
+    ],
+)
+def test_cross_year_title_range_stays_unknown(title, period):
     from stockinfo_dl.domain.report_metadata import resolve_report_metadata
 
-    resolved = resolve_report_metadata("2024-2025年年度报告")
+    resolved = resolve_report_metadata(title)
+
+    assert resolved.fiscal_period == period
 
     assert resolved.fiscal_year is None
     assert resolved.year_basis == "ambiguous_year_range"

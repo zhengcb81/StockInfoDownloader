@@ -4,7 +4,7 @@
     "real": false,
     "synthetic": true,
     "label": "s6_sid_g07_quarterly_titles",
-    "notes": "Schema-shaped local stand-in for SID-G07. No network capture; announcementTime values are the China disclosure dates encoded as UTC epoch milliseconds. 9100000009 deliberately has no quarter token so its period must stay unknown.",
+    "notes": "Schema-shaped local stand-in for SID-G07. No network capture; announcementTime values are the China disclosure dates encoded as UTC epoch milliseconds. 9100000009 deliberately has no quarter token so its period must stay unknown. Extra synthetic boundary rows exercise the public discover result for Q tokens, multi-year titles and undated amendments.",
     "request_params": {
       "category": "category_yjdbg_szsh;category_sjdbg_szsh",
       "column": "sse",
@@ -17,7 +17,7 @@
     },
     "secret_scan": "0 issues"
   },
-  "totalRecordNum": 4,
+  "totalRecordNum": 7,
   "totalpages": 1,
   "hasMore": false,
   "announcements": [
@@ -57,6 +57,36 @@
       "announcementId": "9100000009",
       "announcementTime": 1745802000000,
       "announcementTitle": "示例公司季度报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-04-28/9100000011.PDF",
+      "announcementId": "9100000011",
+      "announcementTime": 1745802000000,
+      "announcementTitle": "示例公司Q10报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-04-28/9100000012.PDF",
+      "announcementId": "9100000012",
+      "announcementTime": 1745802000000,
+      "announcementTitle": "示例公司2024-2025Q3报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-04-28/9100000013.PDF",
+      "announcementId": "9100000013",
+      "announcementTime": 1745802000000,
+      "announcementTitle": "示例公司第一季度报告（调整后）",
       "orgId": "gshk0001211",
       "secCode": "600000",
       "secName": "示例公司"

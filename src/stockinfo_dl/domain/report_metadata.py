@@ -29,23 +29,28 @@ __all__ = ["ReportMetadata", "report_metadata", "resolve_report_metadata"]
 # A title year must be anchored to a report/period marker.  A bare four-digit
 # number (announcement serial, price, stock code) is not a fiscal year.
 _YEAR_TOKEN = r"(?:19|20)\d{2}"
+# Compact Q notation denotes a filing period only before a report word or
+# at the end of a title. Reject the Q1 prefix of Q10 and Q3 in an issuer name.
+_SHORT_QUARTER = r"[Qq][1-4](?=季度|季报|财报|报告|$)"
 _YEAR_RE = re.compile(
-    rf"(?<!\d)({_YEAR_TOKEN})(?=年|[一二三四1-4]季|[Qq][1-4]|半年|中报|中期)"
+    rf"(?<!\d)({_YEAR_TOKEN})(?=年|[一二三四1-4]季|{_SHORT_QUARTER}|半年|中报|中期)"
 )
 # A period that spans two years ("2024-2025年年度报告") has no single fiscal
 # year; taking either end would be a guess.
 _REPORT_TOKEN = (
     r"(?:年度报告|年报|半年度报告|半年报|中期报告|中报"
-    r"|(?:第)?[一二三四1-4]?(?:季度报告|季报))"
+    r"|(?:第)?[一二三四1-4]?(?:季度报告|季报)"
+    rf"|{_SHORT_QUARTER})"
 )
 _YEAR_RANGE_RE = re.compile(
-    rf"(?<!\d)({_YEAR_TOKEN})\s*[-–—~～至]\s*({_YEAR_TOKEN})"
+    rf"(?<!\d)({_YEAR_TOKEN})年?\s*[-–—~～至]\s*({_YEAR_TOKEN})"
     rf"(?=年?{_REPORT_TOKEN})"
 )
-_QUARTER_RE = re.compile(r"(?:第)?([一二三四1234])(?:季度报告|季报)|[Qq]([1-4])")
+_QUARTER_RE = re.compile(r"(?:第)?([一二三四1234])(?:季度报告|季报)")
+_SHORT_QUARTER_RE = re.compile(_SHORT_QUARTER)
 _QUARTER_NUMBERS = dict(zip("一二三四1234", "12341234"))
 
-_AMENDED_TOKENS = ("修订", "更正", "更新后", "修正版")
+_AMENDED_TOKENS = ("修订", "更正", "更新后", "修正版", "调整后")
 
 # ``中报`` must not fire inside "中报告"; 中期报告 is matched separately.
 _SEMI_RE = re.compile(r"半年度报告|半年报|中期报告|中报(?!告)")
@@ -196,11 +201,14 @@ def _classify(compact: str) -> tuple[str, str, str]:
         return "semi_annual_report", "interim_report", "H1"
     quarter = _QUARTER_RE.search(compact)
     if quarter is not None:
-        number = quarter.group(1) or quarter.group(2)
-        return "quarterly_report", "quarterly_report", "Q" + _QUARTER_NUMBERS[number]
+        return "quarterly_report", "quarterly_report", "Q" + _QUARTER_NUMBERS[quarter[1]]
+    annual = any(token in compact for token in _ANNUAL_TOKENS)
+    abbreviated = _SHORT_QUARTER_RE.search(compact)
+    if abbreviated is not None and not annual:
+        return "quarterly_report", "quarterly_report", abbreviated[0].upper()
     if any(token in compact for token in _QUARTER_TOKENS):
         return "quarterly_report", "quarterly_report", "UNKNOWN"
-    if any(token in compact for token in _ANNUAL_TOKENS):
+    if annual:
         return "annual_report", "annual_report", "FY"
     return "other", "other", "UNKNOWN"
 
