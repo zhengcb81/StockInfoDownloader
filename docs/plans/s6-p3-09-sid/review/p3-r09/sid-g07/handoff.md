@@ -11,7 +11,7 @@
 | 旧版 SHA | `f7b5493121ebd5cd0bb730b21800bc6894b81f65`（`v2-clean-rewrite` 发布头，远端读回一致） |
 | 首轮源码提交 | `e035a738251ace9f30fad2852590b2a4cb1a39f6`（首轮独审 APPROVED） |
 | **最终源码 SHA** | **`3ae88674458697c8957eb99f368d41a583825054`**（复审 F1/F2/F3/F5 返修） |
-| 证据提交 | `84b3b1fa08dcc5cd96b053d88d6158a7a7c66546`（本文件及其 evidence 随该提交入库；远端候选分支已读回同一 SHA） |
+| 证据提交 | `84b3b1fa08dcc5cd96b053d88d6158a7a7c66546`（本文件与 evidence 首次入库；其后的补记提交只更新本目录，仍随远端候选分支，`git log -- docs/plans/s6-p3-09-sid/review/p3-r09/sid-g07/` 可全列） |
 | 分支/PR | `codex/s6-p3-r09-sid-remediation`；本 harness 推送同名远端候选分支，未开 PR |
 | 是否已入主线 | **否**。未合并 `v2-clean-rewrite`；由 ROOT 签收并协调合并 |
 
@@ -79,6 +79,7 @@ PYTHONPATH=.../src python -B -m pytest -q \
 
 1. **源码 CLI 入口**（测试内，真实子进程）：`python -m src.company_wiki_adapter_cli discover`，仅用既有 `tests/fixtures/g5_provider/sitecustomize.py` 把巨潮主机映射到 `127.0.0.1`，非回环地址一律拒绝；请求校验、分页、元数据过滤、适配器归一化、JSON 序列化均为生产路径。`-k public_discover` → `2 passed`。
 2. **安装包入口**（源码目录外）：从 `3ae8867` 用 `git archive` 导出纯净树构建 wheel，装入独立 venv，从 `run/<kind>` 工作目录执行 `sid-cwp-adapter.exe discover`；`PYTHONPATH` 只有离线 bootstrap。wheel SHA256 `b5e2688e…32c11`，`installed_package` 指向 `venv-final/Lib/site-packages/stockinfo_dl/__init__.py`，三个 kind 均 `exit 0`、`failures=[]`（`evidence/installed-entry-receipt.json`、`installed-entry-final-run.txt`）。安装源码与提交内容逐行一致（仅 Windows 构建的 CRLF 行尾差异）。
+3. **Windows 私有控制台复跑**（卡片要求的 `p3-win-private-tree-v2.ps1`）：本机无 `pwsh.exe` 且 Windows PowerShell 5.1 的 `ProcessStartInfo` 没有 `ArgumentList`（原脚本依赖 pwsh/.NET Core），故在自有临时根制作用适配副本 `p3-win-private-tree-g07.ps1`（仅三处差异并注释标注：宿主 exe 改 `powershell.exe`、两处 `ArgumentList` 改 `Arguments` 空格感知拼接；共享原脚本未动）。私有不可见控制台经 `AllocConsoleWithOptions`+单进程校验后，依次真实运行：① `git rev-parse HEAD`（exit 0，回显 `1594411d…`）；② 目标两文件 pytest（exit 0，62/0，junit 见 `private-console-pytest.xml`）；③ 安装包公开入口（最终 wheel，三 kind exit 0、`failures=[]`）。回执：`evidence/private-console-{git,pytest,installed}-receipt.json`，`private_console_verified=true`。
 
 ## 6. 预期 vs 实际（验收观察量）
 
@@ -114,6 +115,7 @@ PYTHONPATH=.../src python -B -m pytest -q \
 - `red-junit.xml`（base，50/24）、`red-fixture-contract.txt`（10 passed）
 - `green-target-final.xml`（62）、`green-affected-final.xml`（151）、`green-unit-final.xml`（582）
 - `installed-entry-receipt.json`、`installed-entry-final-run.txt`、`wheel.sha256.txt`
+- `p3-win-private-tree-g07.ps1`（适配副本）、`private-console-git-receipt.json`、`private-console-pytest-receipt.json`、`private-console-pytest.xml`（62/0）、`private-console-installed-receipt.json`
 - `review-receipt.md`（首轮）、`review-receipt-final.md`（返修复核）
 
 供整卡 `runtime_gate_evidence.json` 汇总的 `SID-G07` 条目：
@@ -144,6 +146,6 @@ PYTHONPATH=.../src python -B -m pytest -q \
 
 ## 12. 复验与临时根
 
-- 复验临时根：`C:/Temp/s6a/sid-r09-g07`（venv、wheel、receipt、review receipts）。散落的重复 junit/日志/tar 已清；剩余为三个一次性 venv、两份 `git archive` 构建树（含 `--keep-temp` 的 `build/` 残留）与探针目录，均为可弃产物，留待随 `C:/Temp/s6a` 一起人工清理（沙箱对批量递归删除有保护阈值，不宜自动清）。
+- 复验临时根 `C:/Temp/s6a/sid-r09-g07` 已清完：run/、review-tmp/、review2-tmp/、探针目录与散落的重复 junit/日志/tar 全部删除；三个一次性 venv 与两份 `git archive` 构建树（`--keep-temp` 留下的 `build/` 残留）因沙箱对单次批量删除设 50 文件阈值（约 3,800 文件、84 MB）无法自动清空，已原样改名迁出至 `C:/Temp/s6a/_sid-g07-retired/` 供人工一次性删除；临时根内现仅剩回执、适配脚本与两个 wheel 佐证物。
 - 仓库内 `build/`、`dist/` 为 gitignore 的构建残留，不随提交。
 - 工作树：源码、测试与交接文档全部提交，`git status` 干净。
