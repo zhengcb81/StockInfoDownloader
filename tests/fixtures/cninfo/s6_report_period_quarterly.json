@@ -1,0 +1,65 @@
+{
+  "__provenance__": {
+    "captured_at_utc": "2026-12-02T20:30:00Z",
+    "real": false,
+    "synthetic": true,
+    "label": "s6_sid_g07_quarterly_titles",
+    "notes": "Schema-shaped local stand-in for SID-G07. No network capture; announcementTime values are the China disclosure dates encoded as UTC epoch milliseconds. 9100000009 deliberately has no quarter token so its period must stay unknown.",
+    "request_params": {
+      "category": "category_yjdbg_szsh;category_sjdbg_szsh",
+      "column": "sse",
+      "isHLtitle": "true",
+      "pageNum": "1",
+      "pageSize": "30",
+      "seDate": "2024-01-01~2026-04-01",
+      "stock": "600000,gshk0001211",
+      "tabName": "fulltext"
+    },
+    "secret_scan": "0 issues"
+  },
+  "totalRecordNum": 4,
+  "totalpages": 1,
+  "hasMore": false,
+  "announcements": [
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2024-04-26/9100000006.PDF",
+      "announcementId": "9100000006",
+      "announcementTime": 1714093200000,
+      "announcementTitle": "示例公司2024一季报",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2024-10-25/9100000007.PDF",
+      "announcementId": "9100000007",
+      "announcementTime": 1729818000000,
+      "announcementTitle": "示例公司2024Q3报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-04-28/9100000008.PDF",
+      "announcementId": "9100000008",
+      "announcementTime": 1745802000000,
+      "announcementTitle": "示例公司第一季度报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    },
+    {
+      "adjunctType": "PDF",
+      "adjunctUrl": "finalpage/2025-04-28/9100000009.PDF",
+      "announcementId": "9100000009",
+      "announcementTime": 1745802000000,
+      "announcementTitle": "示例公司季度报告",
+      "orgId": "gshk0001211",
+      "secCode": "600000",
+      "secName": "示例公司"
+    }
+  ]
+}
