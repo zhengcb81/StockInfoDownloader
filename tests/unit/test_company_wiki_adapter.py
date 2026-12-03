@@ -470,6 +470,68 @@ def test_filing_date_returns_none_for_invalid_inputs(raw_time):
 # ---------------------------------------------------------------------------
 
 
+def test_summary_only_window_via_real_adapter_honours_exclusion_choice(
+    monkeypatch,
+):
+    """SID-G8 replay example "只有摘要": a window whose only annual-report
+    record is the summary companion, read by the REAL adapter over the offline
+    transport.  The default exclusion answers a confirmed-empty window; an
+    explicit ``excluded_keywords=()`` recalls the summary."""
+    from src.stockinfo_dl.adapters.company_wiki_adapter import (
+        AdapterDiscoveryRequest,
+        StockInfoCompanyWikiAdapter,
+    )
+    from tests.unit.conftest import ReplayTransport, replay_row
+
+    transport = ReplayTransport(
+        pages={
+            "1": {
+                "totalRecordNum": 1,
+                "totalpages": 1,
+                "hasMore": False,
+                "announcements": [
+                    replay_row(
+                        "920100001",
+                        title="示例公司2024年年度报告摘要",
+                        sec_code="600000",
+                    )
+                ],
+            }
+        }
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    def _request(excluded):
+        return AdapterDiscoveryRequest(
+            stock_code="600000",
+            stock_name="示例公司",
+            org_id="gshk0001211",
+            suffix="periodicReports",
+            document_kind="annual_report",
+            fiscal_year=2024,
+            excluded_keywords=excluded,
+        )
+
+    adapter = StockInfoCompanyWikiAdapter(_StubDownloader())
+
+    default_candidates, default_coverage = adapter.discover_with_coverage(
+        _request(None)
+    )
+    assert default_candidates == ()
+    assert default_coverage.complete is True
+    assert default_coverage.coverage_reason is None
+    assert default_coverage.covered_raw == 1
+
+    # Same window, caller takes over: the summary is recalled with its real
+    # source id and address intact.
+    summary_candidates, _coverage = adapter.discover_with_coverage(_request(()))
+    assert [c.provider_document_id for c in summary_candidates] == ["920100001"]
+    assert summary_candidates[0].title.endswith("摘要")
+    assert summary_candidates[0].transport_url == (
+        "https://static.cninfo.com.cn/finalpage/2025-03-25/920100001.PDF"
+    )
+
+
 def test_six_page_replay_via_adapter_keeps_every_valid_candidate(monkeypatch):
     from src.stockinfo_dl.adapters.company_wiki_adapter import (
         AdapterDiscoveryRequest,

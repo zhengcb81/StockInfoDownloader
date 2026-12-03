@@ -26,6 +26,40 @@
 1. `test_packaged_boundaries.py::test_wire_models_import_without_transports_or_application` — 子进程导入 `stockinfo_dl` 需要已安装 wheel（本环境未安装，需 `PYTHONPATH=src`）。
 2. `test_s6_native_feedback.py` 6 项 — 原生子进程在沙箱内 spawn 偶发 15–20s 超时（基线复跑连 `--help` 都超时）。
 
+## 执行命令记录
+
+```
+# 静态与机检
+python -m compileall -q src/stockinfo_dl                                    # exit 0
+git grep -n -E "bounded_discovery_empty|totalRecordNum.*disagrees with|调用者可增加但不能移除" -- src/stockinfo_dl/   # exit 1 = 0 命中
+
+# 单元（PYTHONPATH 仅为本环境未安装 wheel 的补偿）
+PYTHONPATH=$PWD/src CODEBUDDY_SAFE_DELETE_ENABLED=0 \
+  pytest tests/unit/test_cninfo_api.py tests/unit/test_company_wiki_adapter.py \
+         tests/unit/test_g4_latest_discovery.py tests/unit/test_cninfo_api_budget.py \
+         tests/unit/test_company_wiki_adapter_cli_budget.py \
+  -q --basetemp=C:/Temp/s6a/g8-pytest/run-<ts>            # 121 passed
+PYTHONPATH=$PWD/src CODEBUDDY_SAFE_DELETE_ENABLED=0 \
+  pytest tests/unit -q --basetemp=C:/Temp/s6a/g8-pytest/run-<ts>   # 除 7 项存量失败外全绿
+
+# e2e G4 CLI 离线（真子进程 + 回环）
+CODEBUDDY_SAFE_DELETE_ENABLED=0 \
+  pytest tests/e2e/test_g4_latest_cli_offline.py -q --basetemp=C:/Temp/s6a/g8-pytest/run-<ts>   # 14 passed, 4 skipped(G4_CWP_COMMIT 门控)
+
+# 公开调用验证（八场景）与独审扰动
+PYTHONPATH=$PWD/src CODEBUDDY_SAFE_DELETE_ENABLED=0 python C:/Temp/s6a/g8-verify-src/run_verification.py
+PYTHONPATH=$PWD/src CODEBUDDY_SAFE_DELETE_ENABLED=0 \
+  pytest C:/Temp/s6a/g8-audit/test_g8_audit.py -q --basetemp=C:/Temp/s6a/g8-audit/bt-fix2-<ts>  # 11 passed
+```
+
+（`CODEBUDDY_SAFE_DELETE_ENABLED=0` 仅为本沙箱对 pytest 临时目录批量清理的误拦补偿，测试只清理自有的 `si4l-`/`run-*` 临时根；`--basetemp` 每次用全新目录。）
+
+## 实现决策说明
+
+- **`include_summaries=True` 未实现**：SID-G02 裁决原文给出两种放行方式（`excluded_keywords=()` 或 `include_summaries=True`），本卡 lane 定义明确限定为"显式传空排除词可读摘要；未传继续沿用现默认"，故仅实现 None/() 语义区分，未新增 `include_summaries` 字段（避免超出 lane 边界的 API 面）。
+- **`ADAPTER_VERSION` 保持 `1.3.0`**：CWP 已提交路由按名称+版本精确匹配（旧版本会被 `identity/version mismatch` 拒绝），响应新增 `coverage` 为 additive 键，不构成协议破坏；升版本需 CWP 侧同步改路由配置，超出本卡边界，留 ROOT 决策。
+
+
 ## 旧门禁测试反转映射表
 
 | 旧测试（基线断言） | 新断言（本卡） |

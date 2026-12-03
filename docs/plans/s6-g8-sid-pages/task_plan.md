@@ -1,6 +1,6 @@
 # S6 G8 · SID-G02–G05 公告发现的完整与部分结果
 
-发布基线 `v2-clean-rewrite@fb66bbe2`（正式分支），本卡工区 `C:/Temp/s6a/g8-sid-pages`，分支 `codex/s6-g8-sid-pages`。工作包定义见 [g8-sid-discovery.md](../../../../../../Users/郑曾波/Projects/company-wiki/docs/plans/ecosystem-quality-audit-2026-11-27/harness_lanes/g8-sid-discovery.md)（总控仓 `docs/plans/ecosystem-quality-audit-2026-11-27/harness_lanes/`）。
+发布基线 `v2-clean-rewrite@fb66bbe2`（正式分支），本卡工区 `C:/Temp/s6a/g8-sid-pages`，分支 `codex/s6-g8-sid-pages`。工作包定义见总控仓 `C:/Users/郑曾波/Projects/company-wiki/docs/plans/ecosystem-quality-audit-2026-11-27/harness_lanes/g8-sid-discovery.md`。
 
 | 节点 | 施工与验收 |
 |---|---|
