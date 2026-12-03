@@ -113,3 +113,12 @@ FF 可直接消费的两份离线结果（CLI discover stdout 原样）：
 - FF 可直接消费的两份离线结果随本提交入库：`docs/plans/s6-g8-sid-pages/handoff/offline-result-six-page-replay.json`（SHA-256 `a6140c2cdee93c173d5045e7442a2fd87e7db50f60a09f5ae89619caf54319d6`）与 `offline-result-empty-window.json`（SHA-256 `af192792d9b1fc912ca08c8164678cfadd0bbb776ed211282a7b017e3f3f676c`）。
 - 独审脚本与验证脚本在仓外临时区（`C:/Temp/s6a/g8-audit/test_g8_audit.py`、`C:/Temp/s6a/g8-verify-src/run_verification.py`、结果 `C:/Temp/s6a/g8-verify/summary.json`），可人工复核后清理。
 
+
+## 清单复查（2026-12-03）
+
+对照 lane 原文逐条复查，发现并修复三处缺口（提交 `0828091e332f53f614c34f4e140ada91f7b7db42`）：
+1. "只有摘要"重放例补齐真实 adapter 级测试（默认排除→确认空；`excluded_keywords=()`→召回摘要且源 ID/地址不变）。
+2. PWF 补执行命令记录与两条实现决策（include_summaries 未实现属 lane 限定；ADAPTER_VERSION 固定 1.3.0 属 CWP 路由版本精确匹配 + additive 键）。
+3. task_plan.md 失效相对链接改为明文路径。
+
+复查后目标测试 122 项 + 独审脚本 11 项全绿；零残留 grep 仍 0 命中。唯一未完成项：PR 创建（等待 ROOT 点击交接链接或授权 GitHub connector）。
