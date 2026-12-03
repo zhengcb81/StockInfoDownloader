@@ -16,3 +16,14 @@
 4. **`excluded_keywords` 语义**：`None`（缺省）沿用默认排除“摘要”；显式传 `()` 或自定义元组完全接管（可读回年报摘要）。
 5. **latest 窗口默认 2→3 年**，`latest_window_years` 可配置（client/adapter 构造参数）。
 6. **行级坏记录跳过计数**（`skipped_records`），不再整批抛 `schema_drift`；跨页同 `announcementId` 确定性去重（仅显示字段漂移取确定性规范值；真冲突保留最新并记诊断，绝不静默覆盖）。
+
+## 当前交接
+
+本卡施工（A/B/C）、清单逐条复查、独审（APPROVED，minor 已修）与推送均已完成，**唯一遗留动作交 ROOT：创建 PR**。
+
+- **ROOT 动作**：开 PR，base `v2-clean-rewrite` ← head `codex/s6-g8-sid-pages`（远端已推送，最新提交 `8450568`）。
+  一键链接：`https://github.com/zhengcb81/StockInfoDownloader/pull/new/codex/s6-g8-sid-pages`
+  标题建议："SID-G02..G05 公告发现完整/部分结果、确定性去重与空窗口放行"；正文要点见上方「契约变更」节与 [progress.md](progress.md)（测试/验证/独审结论、提交清单 `1208b1e8`→`8450568`）。
+- **为何交 ROOT**：本机无 `gh` CLI；GitHub connector 授权后经 API 创建 PR 返回 `403 Resource not accessible by integration`——connector 令牌对本仓缺 pull-request 写权限（`pull_requests: write`）。要么 ROOT 点链接直开，要么先补权限再让本卡 agent 重试。
+- **ROOT/CWP 知悉项**：上方「契约变更」6 条（尤其部分结果 exit 0 与空窗口 exit 0 两个退出码语义变化）；FF 可直接消费的两份离线结果随提交入库于 `handoff/`（SHA 见 progress.md）。
+- 命令、SHA、输出、旧门禁反转映射表与清单复查记录见 [progress.md](progress.md)；实现决策（include_summaries 未实现、ADAPTER_VERSION 固定 1.3.0）同见该文件。
