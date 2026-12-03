@@ -62,10 +62,20 @@ FF 可直接消费的两份离线结果（CLI discover stdout 原样）：
 ## 独立复审
 
 独立 agent 复审结论 **APPROVED**（复审脚本 `C:/Temp/s6a/g8-audit/test_g8_audit.py`，最终 11/11 全绿）。扰动三组全部通过：
+
 - **换页序**（交换 1/2 页内容、整页序倒置且页头自洽）：记录 ID 集与基线一致（159 唯一 ID）、duplicates_dropped=1、skipped_records=1，结果与页序无关。
 - **换简称**（重复行 secName 改为"示例控股"/"B示例"）：恰一条该 ID 记录、secName 取字典序最大且与到达顺序无关、transport_url 保持真实源地址、诊断记录变体分歧。
 - **换窗口**（exact 2023/2025 → 确认空 + 探测分类；latest as_of 2025-01-01/2026-02-01 → seDate `as_of-3-01-01~as_of`、结果随窗口合理）。
 - 目标两文件（`test_cninfo_api.py` + `test_company_wiki_adapter.py`）复审时全绿。
 
 复审附 1 条 minor（非阻塞）：同 ID 仅显示字段漂移的诊断只记保留值、未记被弃变体。**已修复**：诊断现为 `sec_name kept='示例股份' dropped='示例公司'`（两变体齐全），并用反转到达顺序复验 `d2 == diag`（诊断本身与顺序无关）。修复后独审脚本 11/11 全绿（该脚本一处布尔笔误——`alt_name == expected_max` 参数化用例的 `alt_name != expected_max and …` 恒 False——在复核时修正，修正仅影响断言逻辑、不影响被测产品）。
+
+## 交接
+
+- 实施提交 `1208b1e815cf2331f8b6db3a0ddb5bffc6ea0ae2`（分支 `codex/s6-g8-sid-pages`）已普通推送到 `origin`（github.com/zhengcb81/StockInfoDownloader）。
+- **PR 未自动创建**：本机无 `gh` CLI，GitHub connector 处于 auth-required 且用户未授权重连。请 ROOT 用该链接一键开 PR（base `v2-clean-rewrite` ← head `codex/s6-g8-sid-pages`）：
+  `https://github.com/zhengcb81/StockInfoDownloader/pull/new/codex/s6-g8-sid-pages`
+  PR 标题/正文建议：标题 "SID-G02..G05 公告发现完整/部分结果、确定性去重与空窗口放行"；正文要点见 task_plan.md「契约变更」节 + 本文件测试/验证/独审结论。
+- FF 可直接消费的两份离线结果随本提交入库：`docs/plans/s6-g8-sid-pages/handoff/offline-result-six-page-replay.json`（SHA-256 `a6140c2cdee93c173d5045e7442a2fd87e7db50f60a09f5ae89619caf54319d6`）与 `offline-result-empty-window.json`（SHA-256 `af192792d9b1fc912ca08c8164678cfadd0bbb776ed211282a7b017e3f3f676c`）。
+- 独审脚本与验证脚本在仓外临时区（`C:/Temp/s6a/g8-audit/test_g8_audit.py`、`C:/Temp/s6a/g8-verify-src/run_verification.py`、结果 `C:/Temp/s6a/g8-verify/summary.json`），可人工复核后清理。
 
