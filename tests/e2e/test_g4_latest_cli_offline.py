@@ -181,14 +181,23 @@ def _pages(label: str) -> dict[str, dict]:
     return {str(key): value for key, value in payload["pages"].items()}
 
 
-def _write_config(root: Path, *, max_pages: int = 5) -> Path:
+def _write_config(
+    root: Path,
+    *,
+    max_pages: int = 5,
+    discovery_max_pages: int | None = None,
+) -> Path:
     config = {
         "save_dir": str(root / "downloads"),
         "headless": True,
         "max_retries": 1,
         "timeout_seconds": 30,
         "browser": {"strategy": "playwright", "headless": True},
-        "download": {"max_pages": max_pages, "download_delay": 0.0},
+        "download": {
+            "max_pages": max_pages,
+            "discovery_max_pages": discovery_max_pages,
+            "download_delay": 0.0,
+        },
         "logging": {
             "level": "WARNING",
             "log_to_file": False,
@@ -307,7 +316,7 @@ def test_offline_cli_latest_annual_falls_back_to_the_previous_year(card_root, lo
     assert candidates[0]["provider_document_id"] == "900001001"
     assert response["acquisition_usage"]["cost_usd"] == "0"
     assert response["acquisition_usage"]["response_bytes"] == loopback.sent_bytes > 0
-    assert loopback.posts[0]["seDate"] == "2024-01-01~2026-02-01"
+    assert loopback.posts[0]["seDate"] == "2023-01-01~2026-02-01"
 
 
 def test_offline_cli_latest_keeps_both_visible_half_year_reports(card_root, loopback):
@@ -371,9 +380,9 @@ def test_offline_cli_keeps_full_text_that_only_appears_on_a_later_page(
     assert loopback.posts[1]["pageNum"] == "2"
 
 
-def test_offline_cli_reports_discovery_incomplete_when_five_pages_run_out(
-    card_root, loopback
-):
+def test_offline_cli_reads_the_whole_window_beyond_five_pages(card_root, loopback):
+    """SID-G03: with no discovery page cap the walk continues to the end; the
+    historical discovery_incomplete abort is gone."""
     loopback.use("over_five_pages")
     config = _write_config(card_root)
     proc = _run_cli(
@@ -383,35 +392,45 @@ def test_offline_cli_reports_discovery_incomplete_when_five_pages_run_out(
         base_url=loopback.base,
     )
 
-    assert proc.returncode != 0
-    assert proc.stdout == ""
-    payload = _error(proc.stderr)
-    assert payload["schema_version"] == "1.0"
-    assert payload["status"] == "failed"
-    assert payload["error"]["code"] == "discovery_incomplete"
-    assert payload["error"]["retryable"] is False
-    assert (
-        payload["error"]["acquisition_usage"]["response_bytes"] == loopback.sent_bytes
-    )
-    assert payload["error"]["acquisition_usage"]["cost_usd"] == "0"
-    assert len(loopback.posts) == 5
+    assert proc.returncode == 0, proc.stderr
+    response = _one_json(proc.stdout)
+    assert len(response["candidates"]) == 6
+    coverage = response["coverage"]
+    assert coverage["complete"] is True
+    assert coverage["coverage_partial"] is False
+    assert coverage["coverage_reason"] is None
+    assert coverage["pages_read"] == 6
+    assert coverage["next_page"] is None
+    assert len(loopback.posts) == 6
 
 
-
-def test_offline_cli_stops_at_the_configured_page_count(card_root, loopback):
+def test_offline_cli_stops_at_the_configured_discovery_page_count(
+    card_root, loopback
+):
+    """SID-G03: a caller-chosen cap stops with the records read so far and
+    reports partial coverage instead of failing."""
     loopback.use("over_five_pages")
-    config = _write_config(card_root, max_pages=1)
+    config = _write_config(card_root, discovery_max_pages=1)
 
     proc = _run_cli(card_root, config, _payload(), base_url=loopback.base)
 
-    assert proc.returncode != 0 and proc.stdout == ""
-    assert _error(proc.stderr)["error"]["code"] == "discovery_incomplete"
+    assert proc.returncode == 0, proc.stderr
+    response = _one_json(proc.stdout)
+    assert len(response["candidates"]) == 1
+    coverage = response["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["coverage_partial"] is True
+    assert coverage["coverage_reason"] == "page_cap_reached"
+    assert coverage["pages_read"] == 1
+    assert coverage["next_page"] == 2
     assert [post["pageNum"] for post in loopback.posts] == ["1"]
 
 
-def test_offline_cli_reports_bounded_discovery_empty_for_a_covered_window(
+def test_offline_cli_reports_confirmed_empty_for_a_covered_window(
     card_root, loopback
 ):
+    """SID-G04: a covered window with zero valid candidates answers with an
+    empty result and honest coverage — never bounded_discovery_empty."""
     loopback.use("all_future")
     config = _write_config(card_root)
     proc = _run_cli(
@@ -421,13 +440,17 @@ def test_offline_cli_reports_bounded_discovery_empty_for_a_covered_window(
         base_url=loopback.base,
     )
 
-    assert proc.returncode != 0
-    assert proc.stdout == ""
-    payload = _error(proc.stderr)
-    assert payload["error"]["code"] == "bounded_discovery_empty"
-    assert payload["error"]["retryable"] is False
-    assert "2024-01-01" in payload["error"]["message"]
-    assert "2026-06-01" in payload["error"]["message"]
+    assert proc.returncode == 0, proc.stderr
+    response = _one_json(proc.stdout)
+    assert response["candidates"] == []
+    coverage = response["coverage"]
+    assert coverage["complete"] is True
+    assert coverage["coverage_reason"] is None
+    assert coverage["state"] == "confirmed_empty"
+    assert coverage["total_declared"] == 1
+    # The category-free probe saw an announcement, so this window is empty
+    # for the requested kind rather than company-less.
+    assert coverage["window_state"] == "window_empty"
 
 
 def test_offline_cli_exact_year_request_is_preserved(card_root, loopback):
@@ -778,16 +801,19 @@ def test_cwp_discover_bounded_consumes_the_1_3_0_response(card_root, loopback):
     reason="committed route integration requires an explicit CWP revision",
 )
 @pytest.mark.parametrize(
-    ("label", "expected_error", "expected_posts"),
+    ("label", "expected_candidates", "expected_posts"),
     [
-        ("annual_cutover", None, 1),
-        ("over_five_pages", "discovery_incomplete", 5),
-        ("all_future", "bounded_discovery_empty", 1),
-        ("contradictory_final_page", "discovery_incomplete", 1),
+        ("annual_cutover", 1, 1),
+        # SID-G03: the whole window is read and the records are returned.
+        ("over_five_pages", 6, 6),
+        # SID-G04: confirmed empty answers () and the probe classifies it.
+        ("all_future", 0, 2),
+        # SID-G03: a short final page is diagnosed, not raised.
+        ("contradictory_final_page", 2, 1),
     ],
 )
 def test_committed_cwp_route_consumes_candidates_or_honest_gap(
-    card_root, loopback, label, expected_error, expected_posts
+    card_root, loopback, label, expected_candidates, expected_posts
 ):
     """Use the committed route identity/capability and real child CLI/HTTP.
 
@@ -826,7 +852,6 @@ def test_committed_cwp_route_consumes_candidates_or_honest_gap(
     try:
         with _chdir(card_root):
             from company_wiki.source_catalog.adapter_process import (
-                AdapterProcessError,
                 JsonCommandAdapter,
             )
             from company_wiki.source_catalog.download_budget import AcquisitionBudget
@@ -864,19 +889,15 @@ def test_committed_cwp_route_consumes_candidates_or_honest_gap(
                 max_cost_usd="0",
             )
             os.environ.update(child_env)
-            if expected_error is None:
-                candidates = adapter.discover_bounded(request, budget)
+            candidates = adapter.discover_bounded(request, budget)
+            assert len(candidates) == expected_candidates
+            if label == "annual_cutover":
                 assert [
                     (c.fiscal_year, c.fiscal_period, c.provider_document_id, c.security_id)
                     for c in candidates
                 ] == [
                     (2024, "FY", "900001001", SEC),
                 ]
-            else:
-                with pytest.raises(AdapterProcessError) as caught:
-                    adapter.discover_bounded(request, budget)
-                assert caught.value.error_code == expected_error
-                assert caught.value.retryable is False
             assert len(loopback.posts) == expected_posts
             assert budget.response_bytes_used == loopback.sent_bytes > 0
             assert budget.cost_usd_used == 0

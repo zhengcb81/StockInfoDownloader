@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -59,6 +59,110 @@ class PageMeta:
     raw_count: int
     totalpages: int | None
     has_more: bool
+    # Rows dropped by row-level validation on this page (missing or malformed
+    # required fields).  A bad row must not abort the whole page read, so the
+    # discovery owner counts it here and keeps going.
+    skipped_records: int = 0
+
+
+# Stable coverage-stop reasons carried by DiscoveryReport.coverage_reason when
+# ``complete`` is False.  They let callers distinguish "nothing was found" from
+# "the read did not finish" without parsing message text.
+COVERAGE_PAGE_CAP = "page_cap_reached"
+COVERAGE_BUDGET = "budget_exhausted"
+COVERAGE_TRANSPORT = "transport_interrupted"
+COVERAGE_PAGE_UNREADABLE = "page_unreadable"
+COVERAGE_REPEATED_PAGE = "repeated_page"
+COVERAGE_SHORT_READ = "short_read"
+COVERAGE_CONFLICTING_HEADER = "conflicting_page_header"
+
+# The window probe distinguishes a confirmed-empty read: the company published
+# other announcement kinds in the window (``window_empty``) versus no
+# announcements of any kind (``no_announcements``).
+WINDOW_STATE_EMPTY = "window_empty"
+WINDOW_STATE_NO_ANNOUNCEMENTS = "no_announcements"
+
+
+@dataclass(frozen=True)
+class DiscoveryReport:
+    """Full discovery outcome: usable records plus honest coverage facts.
+
+    ``records`` are deduplicated valid announcements in stable order.
+    ``complete`` means the declared raw window was proven fully read;
+    ``coverage_partial`` is its negative form and ``coverage_reason`` names the
+    concrete stop cause when the read stopped early (page cap, budget,
+    transport, repeated page, or upstream header contradictions).
+    """
+
+    records: tuple[CninfoAnnouncement, ...]
+    state: LoadState
+    complete: bool
+    coverage_reason: str | None
+    window: str | None
+    pages_read: int
+    page_cap: int | None
+    next_page: int | None
+    total_declared: int | None
+    covered_raw: int
+    skipped_records: int
+    duplicates_dropped: int
+    window_state: str | None
+    diagnostics: tuple[str, ...]
+
+    @property
+    def coverage_partial(self) -> bool:
+        return not self.complete
+
+    def to_dict(self) -> dict:
+        return {
+            "state": self.state.value,
+            "complete": self.complete,
+            "coverage_partial": self.coverage_partial,
+            "coverage_reason": self.coverage_reason,
+            "window": self.window,
+            "pages_read": self.pages_read,
+            "page_cap": self.page_cap,
+            "next_page": self.next_page,
+            "total_declared": self.total_declared,
+            "covered_raw": self.covered_raw,
+            "skipped_records": self.skipped_records,
+            "duplicates_dropped": self.duplicates_dropped,
+            "window_state": self.window_state,
+            "diagnostics": list(self.diagnostics),
+        }
+
+    @classmethod
+    def from_compat(
+        cls,
+        records: list[CninfoAnnouncement],
+        state: LoadState,
+        *,
+        note: str = "coverage synthesized from a compatibility client",
+    ) -> "DiscoveryReport":
+        """Build a report from a legacy ``(records, state)`` client reply.
+
+        Compatibility clients predating the report entry cannot express
+        coverage; their state is the only fact available, so a READY or
+        CONFIRMED_EMPTY reply is treated as a complete read and anything else
+        as an infrastructure failure with no coverage claim.
+        """
+        complete = state in (LoadState.READY, LoadState.CONFIRMED_EMPTY)
+        return cls(
+            records=tuple(records),
+            state=state,
+            complete=complete,
+            coverage_reason=None if complete else "unknown",
+            window=None,
+            pages_read=0,
+            page_cap=None,
+            next_page=None,
+            total_declared=None,
+            covered_raw=len(records),
+            skipped_records=0,
+            duplicates_dropped=0,
+            window_state=None,
+            diagnostics=() if complete else (note,),
+        )
 
 
 def validated_page(payload: dict) -> tuple[int, list, int | None, bool]:
@@ -130,9 +234,15 @@ def filter_page(
         return [], LoadState.CONFIRMED_EMPTY, meta
 
     out: list[CninfoAnnouncement] = []
+    skipped = 0
     for record in raw:
-        parsed = parse_announcement(record, stock_code=stock_code)
+        parsed = _parse_row(record)
         if parsed is None:
+            # One malformed row must not abort the page (or the whole batch);
+            # it is counted so the caller can audit the skip honestly.
+            skipped += 1
+            continue
+        if parsed.sec_code != stock_code:
             continue
         kind, year, _form_type, _period, _amended = report_metadata(
             parsed.title,
@@ -142,6 +252,13 @@ def filter_page(
         if year != fiscal_year or kind != document_kind:
             continue
         out.append(parsed)
+    meta = PageMeta(
+        total=total,
+        raw_count=len(raw),
+        totalpages=totalpages,
+        has_more=has_more,
+        skipped_records=skipped,
+    )
     # Total > 0 means valid API response; READY even if filter yields 0.
     return out, LoadState.READY, meta
 
@@ -182,9 +299,13 @@ def filter_latest_page(
         return [], meta
 
     out: list[CninfoAnnouncement] = []
+    skipped = 0
     for record in raw:
-        parsed = parse_announcement(record, stock_code=stock_code)
+        parsed = _parse_row(record)
         if parsed is None:
+            skipped += 1
+            continue
+        if parsed.sec_code != stock_code:
             continue
         kind, year, form, period, _amended = report_metadata(
             parsed.title,
@@ -202,14 +323,21 @@ def filter_latest_page(
         if form_type is not None and form != form_type:
             continue
         out.append(parsed)
+    meta = PageMeta(
+        total=total,
+        raw_count=len(raw),
+        totalpages=totalpages,
+        has_more=has_more,
+        skipped_records=skipped,
+    )
     return out, meta
 
 
-def parse_announcement(
-    record: dict,
-    *,
-    stock_code: str,
-) -> CninfoAnnouncement | None:
+def _parse_row(record: dict) -> CninfoAnnouncement | None:
+    """Parse one raw announcement row.  ``None`` marks a row-level invalid
+    record (missing or malformed required field): the caller skips and counts
+    it instead of aborting the whole page read.
+    """
     try:
         announcement_id = str(record["announcementId"])
         announcement_time_ms = int(record["announcementTime"])
@@ -220,13 +348,7 @@ def parse_announcement(
         org_id = str(record.get("orgId") or "")
         adjunct_type = str(record.get("adjunctType") or "PDF")
         adjunct_url = str(record["adjunctUrl"])
-    except (KeyError, ValueError, TypeError) as exc:
-        raise CninfoApiError(
-            f"announcement record schema drift: {exc}",
-            error_code="schema_drift",
-            retryable=False,
-        ) from exc
-    if sec_code != stock_code:
+    except (KeyError, ValueError, TypeError):
         return None
     # Epoch milliseconds are UTC instants; publication dates and the
     # official detail query use China disclosure time (UTC+08:00).
@@ -252,4 +374,78 @@ def parse_announcement(
         adjunct_url=adjunct_url,
         transport_url=transport_url,
         detail_url=detail_url,
+    )
+
+
+def parse_announcement(
+    record: dict,
+    *,
+    stock_code: str,
+) -> CninfoAnnouncement | None:
+    """Parse one raw announcement row for ``stock_code``.
+
+    ``None`` means the row is unusable for this query: either the row itself
+    is malformed (missing or malformed required fields — the discovery owner
+    skips and counts such rows rather than aborting the page) or the row
+    belongs to a different security than the scoped query target.
+    """
+    parsed = _parse_row(record)
+    if parsed is None:
+        return None
+    if parsed.sec_code != stock_code:
+        return None
+    return parsed
+
+
+def merge_duplicate_records(
+    prior: CninfoAnnouncement, duplicate: CninfoAnnouncement
+) -> tuple[CninfoAnnouncement, str | None]:
+    """Deterministically merge two parsed rows sharing one ``announcementId``.
+
+    Returns the canonical record plus a diagnostic line when the two variants
+    disagreed.  The outcome is independent of the order in which pages (and
+    therefore variants) arrive:
+
+    * same ``adjunct_url`` and announcement time → the same document; mutable
+      display fields (title, secName, orgId, adjunctType) reconcile to the
+      lexicographically largest observed value so page order cannot change
+      the kept record; the diagnostic names the kept value and the dropped
+      variant of every diverging field;
+    * different bytes or a different time → a genuine identity conflict.  The
+      newest variant (by time, then adjunct URL) is kept, and both variants
+      are recorded in the diagnostic — nothing is silently overwritten.
+    """
+    if (
+        prior.adjunct_url == duplicate.adjunct_url
+        and prior.announcement_time_ms == duplicate.announcement_time_ms
+    ):
+        reconciled = {
+            name: max(getattr(prior, name), getattr(duplicate, name))
+            for name in ("title", "sec_name", "org_id", "adjunct_type")
+            if getattr(prior, name) != getattr(duplicate, name)
+        }
+        if not reconciled:
+            return prior, None
+        merged = replace(prior, **reconciled)
+        changed = ", ".join(
+            f"{name} kept={getattr(merged, name)!r} dropped="
+            f"{getattr(duplicate if getattr(merged, name) == getattr(prior, name) else prior, name)!r}"
+            for name in reconciled
+        )
+        return merged, (
+            f"announcement {prior.announcement_id} appeared again with differing "
+            f"display fields ({changed}); kept deterministic canonical values"
+        )
+    if (duplicate.announcement_time_ms, duplicate.adjunct_url) > (
+        prior.announcement_time_ms,
+        prior.adjunct_url,
+    ):
+        newest, dropped = duplicate, prior
+    else:
+        newest, dropped = prior, duplicate
+    return newest, (
+        f"announcement {prior.announcement_id} conflicting payload: kept "
+        f"{newest.adjunct_url} (time {newest.announcement_time_ms} ms); other "
+        f"variant recorded but not used: {dropped.adjunct_url} "
+        f"(time {dropped.announcement_time_ms} ms)"
     )

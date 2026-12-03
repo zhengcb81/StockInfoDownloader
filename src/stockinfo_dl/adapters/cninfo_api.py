@@ -9,15 +9,34 @@ from urllib.parse import urlencode
 from .cninfo_http import ANNOUNCEMENT_API_ENDPOINT, TRANSPORT_HOSTS, CninfoHttpTransport
 from ..domain import constants as C
 from ..domain.cninfo_records import (
-    CninfoAnnouncement, CninfoApiError, filter_latest_page, filter_page, validated_page,
+    COVERAGE_BUDGET,
+    COVERAGE_CONFLICTING_HEADER,
+    COVERAGE_PAGE_CAP,
+    COVERAGE_PAGE_UNREADABLE,
+    COVERAGE_REPEATED_PAGE,
+    COVERAGE_SHORT_READ,
+    COVERAGE_TRANSPORT,
+    WINDOW_STATE_EMPTY,
+    WINDOW_STATE_NO_ANNOUNCEMENTS,
+    CninfoAnnouncement,
+    CninfoApiError,
+    DiscoveryReport,
+    PageMeta,
+    filter_latest_page,
+    filter_page,
+    merge_duplicate_records,
+    validated_page,
 )
 from ..domain.transport_states import LoadState
 from ..observability.runtime_steps import checkpoint
-from ..ports.acquisition_budget import ProviderAcquisitionBudget
+from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquisitionBudget
 
 
 # latest windows start on Jan 1 of ``as_of.year - LATEST_WINDOW_YEARS``.
-LATEST_WINDOW_YEARS = 2
+# The default widened from 2 to 3 natural years (SID-G04) so new listings and
+# suspended/historical lookups are not rejected out of hand; every client can
+# configure its own window via ``latest_window_years``.
+LATEST_WINDOW_YEARS = 3
 
 # Official periodic categories differ. Quarterly discovery covers both Q1
 # and Q3; existing title/period filters select the requested report.
@@ -26,6 +45,30 @@ _CATEGORY_PER_KIND = {
     "semi_annual_report": "category_bndbg_szsh",
     "quarterly_report": "category_yjdbg_szsh;category_sjdbg_szsh",
 }
+
+# Transport-family error codes that may stop a mid-read discovery and hand
+# back the records seen so far instead of discarding them.
+_TRANSPORT_STOP_CODES = frozenset({"upstream_unavailable", "upstream_timeout", "rate_limited"})
+
+
+def _page_signature(payload: dict) -> str | None:
+    """Stable signature of one raw page's announcement ids.
+
+    Two consecutive pages with the same non-empty signature mean the upstream
+    is serving the same rows again — a stop condition that must return the
+    records already read instead of looping forever.
+    """
+    rows = payload.get("announcements")
+    if not isinstance(rows, list) or not rows:
+        return None
+    ids = [
+        str(row.get("announcementId"))
+        for row in rows
+        if isinstance(row, dict)
+    ]
+    if not ids:
+        return None
+    return "|".join(ids)
 
 
 class CninfoAnnouncementClient:
@@ -37,7 +80,19 @@ class CninfoAnnouncementClient:
         user_agent: str = C.USER_AGENTS[0],
         timeout_seconds: float = 20.0,
         announcement_endpoint: str | None = None,
+        latest_window_years: int = LATEST_WINDOW_YEARS,
     ) -> None:
+        if (
+            isinstance(latest_window_years, bool)
+            or not isinstance(latest_window_years, int)
+            or latest_window_years <= 0
+        ):
+            raise CninfoApiError(
+                "latest_window_years must be a positive integer",
+                error_code="client_error",
+                retryable=False,
+            )
+        self._latest_window_years = latest_window_years
         self._transport = CninfoHttpTransport(
             user_agent=user_agent, timeout_seconds=timeout_seconds,
             announcement_endpoint=announcement_endpoint or ANNOUNCEMENT_API_ENDPOINT,
@@ -50,188 +105,403 @@ class CninfoAnnouncementClient:
         org_id: str,
         document_kind: str,
         fiscal_year: int | None = None,
-        max_pages: int = 5,
+        max_pages: int | None = None,
         budget: ProviderAcquisitionBudget | None = None,
         as_of_date: str | None = None,
         fiscal_period: str | None = None,
         form_type: str | None = None,
     ) -> tuple[list[CninfoAnnouncement], LoadState]:
-        """Discover announcements for one bounded window.
+        """Discover announcements for one bounded window (list compat entry).
 
+        Same discovery logic as :meth:`discover_announcements_report`; this
+        historical two-tuple projection keeps its strict transport contract:
+        transport interruptions, budget exhaustion and unusable responses
+        raise their typed errors instead of returning partial coverage.
         ``as_of_date is None`` keeps the historical exact behaviour: one
         ``[fy-01-01, fy+1-12-31]`` window filtered on the requested year.
-        ``as_of_date`` selects the latest mode: a single three-natural-year
-        window ending at ``as_of_date``, completeness proven from raw API
-        totals, and a non-retryable ``discovery_incomplete`` when the page cap
-        cannot prove full coverage.
+        ``as_of_date`` selects the latest mode: a single multi-natural-year
+        window ending at ``as_of_date``.  ``max_pages=None`` (the default)
+        reads the window to the end; an explicit cap stops with the records
+        read so far and never raises.
         """
-        if as_of_date is not None:
-            return self._discover_latest(
-                stock_code=stock_code,
-                org_id=org_id,
-                document_kind=document_kind,
-                as_of_date=as_of_date,
-                fiscal_period=fiscal_period,
-                form_type=form_type,
-                max_pages=max_pages,
-                budget=budget,
-            )
-        if isinstance(fiscal_year, bool) or not isinstance(fiscal_year, int):
-            raise CninfoApiError(
-                "exact discovery requires an integer fiscal_year",
-                error_code="client_error",
-                retryable=False,
-            )
-        records: list[CninfoAnnouncement] = []
-        state = LoadState.INFRASTRUCTURE_FAIL  # default; overridden by valid response
-        covered_raw = 0
-        for page_num in range(1, max(max_pages, 1) + 1):
-            body = self._build_request_body(
-                stock_code=stock_code,
-                org_id=org_id,
-                document_kind=document_kind,
-                fiscal_year=fiscal_year,
-                page_num=page_num,
-                page_size=30,
-            )
-            checkpoint("announcement-page", "dispatching", page=page_num, sent="unknown")
-            raw_json = self._transport.post_json(body, budget=budget)
-            page_records, page_state, meta = filter_page(
-                raw_json,
-                stock_code=stock_code,
-                document_kind=document_kind,
-                fiscal_year=fiscal_year,
-            )
-            checkpoint("announcement-page", "observed", page=page_num,
-                       candidate_count=meta.raw_count, sent="sent")
-            if page_state == LoadState.READY:
-                state = LoadState.READY
-                records.extend(page_records)
-            elif page_state == LoadState.CONFIRMED_EMPTY:
-                if not records:
-                    state = LoadState.CONFIRMED_EMPTY
-            covered_raw += meta.raw_count
-            # Pagination follows raw API totals, never a page whose metadata
-            # filter happened to return zero records.
-            if meta.totalpages is not None and meta.totalpages > 0:
-                if page_num >= meta.totalpages:
-                    break
-            if meta.raw_count == 0 and not meta.has_more:
-                break
-            if not meta.has_more and covered_raw >= meta.total:
-                break
-        return records, state
+        report = self._discover_window(
+            stock_code=stock_code,
+            org_id=org_id,
+            document_kind=document_kind,
+            fiscal_year=fiscal_year,
+            max_pages=max_pages,
+            budget=budget,
+            as_of_date=as_of_date,
+            fiscal_period=fiscal_period,
+            form_type=form_type,
+            lenient=False,
+        )
+        return list(report.records), report.state
 
-    def _discover_latest(
+    def discover_announcements_report(
         self,
         *,
         stock_code: str,
         org_id: str,
         document_kind: str,
-        as_of_date: str,
+        fiscal_year: int | None = None,
+        max_pages: int | None = None,
+        budget: ProviderAcquisitionBudget | None = None,
+        as_of_date: str | None = None,
+        fiscal_period: str | None = None,
+        form_type: str | None = None,
+    ) -> DiscoveryReport:
+        """Discover announcements and report honest coverage facts.
+
+        Returns a :class:`DiscoveryReport` whose ``records`` are the deduplicated
+        valid announcements and whose coverage fields distinguish "the queried
+        window is empty" from "the read did not finish".  When the caller's
+        budget runs out, the transport breaks mid-read, or the upstream keeps
+        repeating one page, the records seen so far are returned with
+        ``coverage_partial=True`` and a stable ``coverage_reason`` instead of an
+        exception.  ``window_state`` classifies a confirmed-empty read as
+        ``window_empty`` (the company published other announcement kinds in the
+        window) or ``no_announcements`` (nothing of any kind), proven by one
+        category-free probe query.
+        """
+        return self._discover_window(
+            stock_code=stock_code,
+            org_id=org_id,
+            document_kind=document_kind,
+            fiscal_year=fiscal_year,
+            max_pages=max_pages,
+            budget=budget,
+            as_of_date=as_of_date,
+            fiscal_period=fiscal_period,
+            form_type=form_type,
+            lenient=True,
+        )
+
+    def _discover_window(
+        self,
+        *,
+        stock_code: str,
+        org_id: str,
+        document_kind: str,
+        fiscal_year: int | None,
+        max_pages: int | None,
+        budget: ProviderAcquisitionBudget | None,
+        as_of_date: str | None,
         fiscal_period: str | None,
         form_type: str | None,
-        max_pages: int,
-        budget: ProviderAcquisitionBudget | None,
-    ) -> tuple[list[CninfoAnnouncement], LoadState]:
-        try:
-            as_of = date.fromisoformat(as_of_date)
-        except (TypeError, ValueError) as exc:
-            raise CninfoApiError(
-                f"as_of_date must be an ISO calendar date: {as_of_date!r}",
-                error_code="client_error",
-                retryable=False,
-            ) from exc
-        window_start = date(as_of.year - LATEST_WINDOW_YEARS, 1, 1)
-        cutoff = as_of.isoformat()
-        se_date = f"{window_start.isoformat()}~{cutoff}"
-        page_cap = max(max_pages, 1)
+        lenient: bool,
+    ) -> DiscoveryReport:
+        """One shared pagination engine for exact and latest windows.
 
-        records: list[CninfoAnnouncement] = []
+        Pagination, invalid-row skipping and cross-page deduplication are
+        owned here so every entry point (report, list, adapter, legacy) sees
+        identical results.  Upstream total/header contradictions are recorded
+        as diagnostics — they never abort a read or discard already-parsed
+        pages.
+        """
+        if as_of_date is not None:
+            try:
+                as_of = date.fromisoformat(as_of_date)
+            except (TypeError, ValueError) as exc:
+                raise CninfoApiError(
+                    f"as_of_date must be an ISO calendar date: {as_of_date!r}",
+                    error_code="client_error",
+                    retryable=False,
+                ) from exc
+            window_start = date(as_of.year - self._latest_window_years, 1, 1)
+            se_date = f"{window_start.isoformat()}~{as_of.isoformat()}"
+
+            def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
+                return filter_latest_page(
+                    raw_json,
+                    stock_code=stock_code,
+                    document_kind=document_kind,
+                    cutoff=as_of.isoformat(),
+                    fiscal_period=fiscal_period,
+                    form_type=form_type,
+                )
+
+            body_year: int | None = None
+        else:
+            if isinstance(fiscal_year, bool) or not isinstance(fiscal_year, int):
+                raise CninfoApiError(
+                    "exact discovery requires an integer fiscal_year",
+                    error_code="client_error",
+                    retryable=False,
+                )
+            se_date = f"{fiscal_year}-01-01~{fiscal_year + 1}-12-31"
+
+            def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
+                records, _state, meta = filter_page(
+                    raw_json,
+                    stock_code=stock_code,
+                    document_kind=document_kind,
+                    fiscal_year=fiscal_year,
+                )
+                return records, meta
+
+            body_year = fiscal_year
+
+        if max_pages is None:
+            page_cap: int | None = None
+        else:
+            if isinstance(max_pages, bool) or not isinstance(max_pages, int):
+                raise CninfoApiError(
+                    "max_pages must be None or a positive integer",
+                    error_code="client_error",
+                    retryable=False,
+                )
+            page_cap = max(max_pages, 1)
+
+        records_by_id: dict[str, CninfoAnnouncement] = {}
+        order: list[str] = []
+        diagnostics: list[str] = []
+        skipped = 0
+        duplicates = 0
+        pages_read = 0
         covered_raw = 0
         total_declared: int | None = None
-        pages_read = 0
         complete = False
-        for page_num in range(1, page_cap + 1):
+        reason: str | None = None
+        fail_state = LoadState.INFRASTRUCTURE_FAIL
+        prev_signature: str | None = None
+        page_num = 0
+        while True:
+            page_num += 1
+            if page_cap is not None and page_num > page_cap:
+                reason = COVERAGE_PAGE_CAP
+                declared = (
+                    f"{covered_raw}/{total_declared} declared raw record(s)"
+                    if total_declared is not None
+                    else f"{covered_raw} raw record(s)"
+                )
+                diagnostics.append(
+                    f"stopped at the {page_cap}-page cap after reading {declared} "
+                    f"across {pages_read} page(s)"
+                )
+                break
             body = self._build_request_body(
                 stock_code=stock_code,
                 org_id=org_id,
                 document_kind=document_kind,
-                fiscal_year=None,
+                fiscal_year=body_year,
                 page_num=page_num,
                 page_size=30,
                 se_date=se_date,
             )
             checkpoint("announcement-page", "dispatching", page=page_num, sent="unknown")
-            raw_json = self._transport.post_json(body, budget=budget)
             try:
-                page_records, meta = filter_latest_page(
-                    raw_json,
-                    stock_code=stock_code,
-                    document_kind=document_kind,
-                    cutoff=cutoff,
-                    fiscal_period=fiscal_period,
-                    form_type=form_type,
-                )
-            except CninfoApiError as exc:
-                if exc.error_code != "schema_drift":
+                raw_json = self._transport.post_json(body, budget=budget)
+            except AcquisitionBudgetExceeded:
+                # A budget stop only hands back partial coverage once at least
+                # one page was read; with nothing seen the typed failure keeps
+                # its historical contract (page-1 exhaustion still raises).
+                if not lenient or pages_read == 0:
                     raise
-                # The page is structurally unusable, so coverage of this window
-                # can no longer be proven. Report it as an honest gap rather
-                # than as a normal (possibly stale) result.
-                raise CninfoApiError(
-                    f"discovery_incomplete: window {se_date} page {page_num} "
-                    f"could not be interpreted: {exc}",
-                    error_code="discovery_incomplete",
-                    retryable=False,
-                ) from exc
+                reason = COVERAGE_BUDGET
+                diagnostics.append(
+                    f"page {page_num}: acquisition budget exhausted; returning "
+                    f"{len(order)} record(s) from {pages_read} page(s)"
+                )
+                break
+            except CninfoApiError as exc:
+                if exc.error_code in _TRANSPORT_STOP_CODES:
+                    if not lenient or pages_read == 0:
+                        raise
+                    reason = COVERAGE_TRANSPORT
+                    fail_state = (
+                        LoadState.TIMEOUT
+                        if exc.error_code == "upstream_timeout"
+                        else LoadState.INFRASTRUCTURE_FAIL
+                    )
+                    diagnostics.append(
+                        f"page {page_num}: transport interrupted ({exc.error_code}); "
+                        f"returning {len(order)} record(s) from {pages_read} page(s)"
+                    )
+                    break
+                if exc.error_code == "schema_drift" and lenient and pages_read > 0:
+                    reason = COVERAGE_PAGE_UNREADABLE
+                    diagnostics.append(
+                        f"page {page_num}: response unusable ({exc}); returning "
+                        f"{len(order)} record(s) from {pages_read} page(s)"
+                    )
+                    break
+                raise
+            signature = _page_signature(raw_json)
+            if signature is not None and signature == prev_signature:
+                reason = COVERAGE_REPEATED_PAGE
+                diagnostics.append(
+                    f"page {page_num}: upstream repeated the previous page; returning "
+                    f"{len(order)} record(s) from {pages_read} page(s)"
+                )
+                break
+            try:
+                page_records, meta = parse_page(raw_json)
+            except CninfoApiError as exc:
+                if exc.error_code == "schema_drift" and lenient and pages_read > 0:
+                    reason = COVERAGE_PAGE_UNREADABLE
+                    diagnostics.append(
+                        f"page {page_num}: response unusable ({exc}); returning "
+                        f"{len(order)} record(s) from {pages_read} page(s)"
+                    )
+                    break
+                raise
             checkpoint("announcement-page", "observed", page=page_num,
                        candidate_count=meta.raw_count, sent="sent")
             pages_read += 1
-            if total_declared is None:
-                total_declared = meta.total
-            elif meta.total != total_declared:
-                raise CninfoApiError(
-                    f"discovery_incomplete: window {se_date} page {page_num} "
-                    f"totalRecordNum {meta.total} disagrees with {total_declared}",
-                    error_code="discovery_incomplete",
-                    retryable=False,
+            prev_signature = signature
+            if total_declared is not None and meta.total != total_declared:
+                diagnostics.append(
+                    f"page {page_num}: upstream totalRecordNum changed from "
+                    f"{total_declared} to {meta.total}; continuing with a diagnostic"
                 )
+            total_declared = meta.total
             covered_raw += meta.raw_count
-            records.extend(page_records)
-            final_page = meta.totalpages is not None and page_num >= meta.totalpages
-            covered_total = covered_raw >= meta.total
-            if final_page or covered_total:
-                # Terminal pagination facts must agree. A final page alone
-                # does not prove that all declared records were received.
-                if (
-                    covered_raw != meta.total
-                    or meta.has_more
-                    or (meta.totalpages is not None and page_num < meta.totalpages)
-                ):
-                    raise CninfoApiError(
-                        f"discovery_incomplete: window {se_date} page {page_num} "
-                        f"has conflicting completion metadata: covered "
-                        f"{covered_raw}/{meta.total}, totalpages={meta.totalpages}, "
-                        f"hasMore={meta.has_more}",
-                        error_code="discovery_incomplete",
-                        retryable=False,
+            skipped += meta.skipped_records
+            if meta.skipped_records:
+                diagnostics.append(
+                    f"page {page_num}: skipped {meta.skipped_records} invalid "
+                    "record(s) (missing or malformed required fields)"
+                )
+            if meta.total == 0 and covered_raw > meta.total:
+                # A later page collapsing to zero contradicts records already
+                # received; keep the parsed pages and stop honestly.
+                reason = COVERAGE_CONFLICTING_HEADER
+                diagnostics.append(
+                    f"page {page_num}: upstream declared zero records contradicting "
+                    f"{covered_raw} raw record(s) already received"
+                )
+                break
+            if meta.total == 0:
+                if meta.has_more or (meta.totalpages is not None and meta.totalpages > 1):
+                    diagnostics.append(
+                        f"page {page_num}: upstream declared zero records but "
+                        f"hasMore={meta.has_more}, totalpages={meta.totalpages}; "
+                        "treating the query as confirmed empty"
                     )
                 complete = True
                 break
-            if meta.raw_count == 0 and not meta.has_more:
+            for record in page_records:
+                prior = records_by_id.get(record.announcement_id)
+                if prior is None:
+                    records_by_id[record.announcement_id] = record
+                    order.append(record.announcement_id)
+                    continue
+                duplicates += 1
+                merged, diagnostic = merge_duplicate_records(prior, record)
+                records_by_id[record.announcement_id] = merged
+                if diagnostic is not None:
+                    diagnostics.append(f"page {page_num}: {diagnostic}")
+            final_page = meta.totalpages is not None and page_num >= meta.totalpages
+            if not meta.has_more:
+                if covered_raw >= meta.total:
+                    if not final_page and meta.totalpages is not None:
+                        diagnostics.append(
+                            f"page {page_num}: hasMore=false with all {meta.total} "
+                            f"declared raw record(s) received although upstream "
+                            f"declared totalpages={meta.totalpages}"
+                        )
+                    complete = True
+                    break
+                if final_page or meta.raw_count == 0:
+                    reason = COVERAGE_SHORT_READ
+                    diagnostics.append(
+                        f"page {page_num}: hasMore=false with only "
+                        f"{covered_raw}/{meta.total} declared raw record(s) received"
+                    )
+                    break
+                # hasMore=false contradicts the upstream's own declaration that
+                # more records and pages exist.  Keep paging with a diagnostic
+                # instead of discarding what the remaining pages may hold
+                # (SID-G03); a following empty page stops the read honestly.
+                diagnostics.append(
+                    f"page {page_num}: hasMore=false although {covered_raw}/{meta.total} "
+                    f"declared raw record(s) received and totalpages={meta.totalpages}; "
+                    "continuing"
+                )
+            elif final_page:
+                reason = COVERAGE_CONFLICTING_HEADER
+                diagnostics.append(
+                    f"page {page_num}: final declared page reached with hasMore=true "
+                    f"and {covered_raw}/{meta.total} raw record(s) received"
+                )
                 break
+            # Otherwise the upstream still declares more pages: keep paging.
+        records = [records_by_id[key] for key in order]
         if not complete:
-            raise CninfoApiError(
-                f"discovery_incomplete: window {se_date} covered "
-                f"{covered_raw}/{total_declared} raw records in {pages_read} "
-                f"page(s) under a {page_cap} page cap",
-                error_code="discovery_incomplete",
-                retryable=False,
+            state = fail_state if not records else LoadState.READY
+        elif not records:
+            state = LoadState.CONFIRMED_EMPTY
+        else:
+            state = LoadState.READY
+        window_state: str | None = None
+        if complete and not records:
+            window_state, probe_diagnostic = self._probe_window_state(
+                stock_code=stock_code,
+                org_id=org_id,
+                se_date=se_date,
+                budget=budget,
             )
-        if not records:
-            return records, LoadState.CONFIRMED_EMPTY
-        return records, LoadState.READY
+            if probe_diagnostic is not None:
+                diagnostics.append(probe_diagnostic)
+        return DiscoveryReport(
+            records=tuple(records),
+            state=state,
+            complete=complete,
+            coverage_reason=reason,
+            window=se_date,
+            pages_read=pages_read,
+            page_cap=page_cap,
+            next_page=None if complete else pages_read + 1,
+            total_declared=total_declared,
+            covered_raw=covered_raw,
+            skipped_records=skipped,
+            duplicates_dropped=duplicates,
+            window_state=window_state,
+            diagnostics=tuple(diagnostics),
+        )
+
+    def _probe_window_state(
+        self,
+        *,
+        stock_code: str,
+        org_id: str,
+        se_date: str,
+        budget: ProviderAcquisitionBudget | None,
+    ) -> tuple[str | None, str | None]:
+        """Classify one confirmed-empty window with a category-free probe.
+
+        ``window_empty`` means the company published other announcement kinds
+        in the queried window; ``no_announcements`` means nothing of any kind
+        was published in it.  A probe failure never invents a classification —
+        it records a diagnostic and leaves ``window_state`` unset.
+        """
+        sc = stock_code.lstrip()
+        column = "sse" if sc.startswith("6") else "szse"
+        body = urlencode(
+            {
+                "pageNum": "1",
+                "pageSize": "30",
+                "column": column,
+                "tabName": "fulltext",
+                "stock": f"{stock_code},{org_id}",
+                "seDate": se_date,
+                "category": "",
+                "isHLtitle": "true",
+            }
+        ).encode("utf-8")
+        checkpoint("window-probe", "dispatching", sent="unknown")
+        try:
+            payload = self._transport.post_json(body, budget=budget)
+            total, _raw, _totalpages, _has_more = validated_page(payload)
+        except (AcquisitionBudgetExceeded, CninfoApiError) as exc:
+            checkpoint("window-probe", "observed", sent="sent", classified=False)
+            kind = getattr(exc, "error_code", None) or type(exc).__name__
+            return None, f"window probe failed ({kind}); empty-window classification left unverified"
+        checkpoint("window-probe", "observed", sent="sent", classified=True, total=total)
+        if total == 0:
+            return WINDOW_STATE_NO_ANNOUNCEMENTS, None
+        return WINDOW_STATE_EMPTY, None
 
     def resolve_org_id(
         self,
@@ -337,7 +607,7 @@ class CninfoAnnouncementClient:
 
 __all__ = [
     "CninfoAnnouncementClient", "CninfoAnnouncement", "CninfoApiError",
-    "ANNOUNCEMENT_API_ENDPOINT", "TRANSPORT_HOSTS",
+    "DiscoveryReport", "ANNOUNCEMENT_API_ENDPOINT", "TRANSPORT_HOSTS",
 ]
 
 AnnounceMentApiEndpoint = ANNOUNCEMENT_API_ENDPOINT

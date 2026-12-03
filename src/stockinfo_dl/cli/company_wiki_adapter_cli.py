@@ -204,7 +204,10 @@ def _main(
                 # Request shape is validated first: a malformed request must
                 # never construct the provider, its browser, or its network.
                 stage = "request"
-                page_limit = config["download"]["max_pages"] if config is not None else 5
+                # Discovery paging is optional (SID-G03): an absent
+                # discovery_max_pages reads the configured window to the end;
+                # the legacy browser max_pages cap is untouched.
+                page_limit = config["download"].get("discovery_max_pages")
                 request = decode_discovery(value, default_max_pages=page_limit)
             stage = "config"
             if config_failure is not None:
@@ -215,12 +218,22 @@ def _main(
                 assert request is not None
                 run.checkpoint(step_id, {"stage": stage, "executed_state": "dispatching",
                                          "security_id": request.stock_code, "mode": request.mode, "sent": "unknown"})
+                coverage_report = None
                 with capture_steps(transport_step):
-                    candidates = (
-                        adapter.discover(request)
-                        if budget is None
-                        else adapter.discover(request, acquisition_budget=budget)
-                    )
+                    if hasattr(adapter, "discover_with_coverage"):
+                        candidates, coverage_report = (
+                            adapter.discover_with_coverage(request)
+                            if budget is None
+                            else adapter.discover_with_coverage(
+                                request, acquisition_budget=budget
+                            )
+                        )
+                    else:
+                        candidates = (
+                            adapter.discover(request)
+                            if budget is None
+                            else adapter.discover(request, acquisition_budget=budget)
+                        )
                 run.checkpoint(step_id, {
                     "stage": stage, "executed_state": "observed", "candidate_count": len(candidates),
                     "budget_usage": budget.usage() if budget is not None else None,
@@ -296,9 +309,20 @@ def _main(
                             details=details,
                         )
                 result_payload: dict[str, Any] = {"candidates": published}
+                if coverage_report is not None:
+                    result_payload["coverage"] = coverage_report.to_dict()
                 if budget is not None:
                     result_payload["acquisition_usage"] = budget.usage()
-                    _emit_budget("within_budget", "expected")
+                    # A discovery that stopped because the shared acquisition
+                    # budget ran out reports that fact, not a clean within-budget
+                    # read — the seen records are still delivered (SID-G03).
+                    budget_actual = (
+                        "budget_exceeded"
+                        if coverage_report is not None
+                        and coverage_report.coverage_reason == "budget_exhausted"
+                        else "within_budget"
+                    )
+                    _emit_budget(budget_actual, "expected")
                 result = _response(**result_payload)
             else:
                 stage = "request"
