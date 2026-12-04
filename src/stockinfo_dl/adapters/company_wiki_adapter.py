@@ -21,17 +21,14 @@ from ..domain.disclosure_contract import (
     ADAPTER_NAME, ADAPTER_VERSION, AdapterDiscoveryRequest, AdapterError, DisclosureCandidate, MODE_EXACT,
     MODE_LATEST_AS_OF, StagedDownloadReceipt,
 )
-from .cninfo_api import CninfoAnnouncementClient
+from .cninfo_api import LATEST_WINDOW_YEARS, CninfoAnnouncementClient
 from .cninfo_identity import OrgIdIdentityResolver
-from ..domain.cninfo_records import CninfoApiError
+from ..domain.cninfo_records import CninfoApiError, DiscoveryReport
 from ..domain.disclosure_matching import matches_excluded, matches_keywords
 from ..domain.string_utils import clean_filename
 
 if TYPE_CHECKING:
     from ..ports.acquisition_budget import ProviderAcquisitionBudget
-
-
-_LATEST_WINDOW_YEARS = 2
 
 
 class BorrowedResources(Protocol):
@@ -97,7 +94,9 @@ def _filing_date(source_url: str) -> str | None:
     return parsed.isoformat()
 
 
-# company-wiki 专用 filing request 的默认安全排除：调用者可增加但不能移除。
+# company-wiki 专用 filing request 的默认排除词：仅当调用方未传
+# excluded_keywords（None，即默认值）时生效；显式传 () 或自定义元组即完全
+# 接管，可读回年报摘要（SID-G02）。
 _DEFAULT_EXCLUDED_TOKENS: tuple[str, ...] = ("摘要",)
 
 # Historical private name, kept as a re-export so existing callers and tests
@@ -125,11 +124,14 @@ class StockInfoCompanyWikiAdapter:
         *,
         cninfo_client: "CninfoAnnouncementClient | None" = None,
         identity_resolver: OrgIdResolver | None = None,
+        latest_window_years: int = LATEST_WINDOW_YEARS,
     ):
         self.downloader = downloader
         if cninfo_client is None:
 
-            cninfo_client = CninfoAnnouncementClient()
+            cninfo_client = CninfoAnnouncementClient(
+                latest_window_years=latest_window_years
+            )
         self._cninfo_client = cninfo_client
         if identity_resolver is None:
             identity_resolver = OrgIdIdentityResolver(client=cninfo_client)
@@ -172,6 +174,31 @@ class StockInfoCompanyWikiAdapter:
         *,
         acquisition_budget: ProviderAcquisitionBudget | None = None,
     ) -> tuple[DisclosureCandidate, ...]:
+        """Historical list compat entry: candidates only.
+
+        The underlying logic is identical to :meth:`discover_with_coverage`;
+        callers that also need honest coverage facts should call that entry
+        directly.
+        """
+        candidates, _coverage = self.discover_with_coverage(
+            request, acquisition_budget=acquisition_budget
+        )
+        return candidates
+
+    def discover_with_coverage(
+        self,
+        request: AdapterDiscoveryRequest,
+        *,
+        acquisition_budget: ProviderAcquisitionBudget | None = None,
+    ) -> tuple[tuple[DisclosureCandidate, ...], DiscoveryReport]:
+        """Discover candidates and return them with the discovery report.
+
+        The report carries the queried window, page facts, skipped/duplicate
+        counts, completeness and a stable coverage reason, so callers can tell
+        "the queried window is empty" from "the read did not finish".  A fully
+        read window with no matching candidate returns an empty tuple instead
+        of an error (SID-G04).
+        """
         if not isinstance(request, AdapterDiscoveryRequest):
             raise TypeError("request must be AdapterDiscoveryRequest")
         if request.org_id:
@@ -202,7 +229,12 @@ class StockInfoCompanyWikiAdapter:
                 call_args["fiscal_year"] = request.fiscal_year
             if acquisition_budget is not None:
                 call_args["budget"] = acquisition_budget
-            records, state = self._cninfo_client.discover_announcements(**call_args)
+            discover_report = getattr(self._cninfo_client, "discover_announcements_report", None)
+            if callable(discover_report):
+                report = discover_report(**call_args)
+            else:
+                records, state = self._cninfo_client.discover_announcements(**call_args)
+                report = DiscoveryReport.from_compat(records, state)
         except CninfoApiError as exc:
             raise AdapterError(
                 f"cninfo_api_discover failed: {exc.error_code}: {exc}",
@@ -210,14 +242,16 @@ class StockInfoCompanyWikiAdapter:
                 retryable=exc.retryable,
             ) from exc
 
-        # Adapter-level safety defaults: caller may ADD excluded keywords but
-        # never remove the canonical "摘要" exclusion.
-        effective_excluded = tuple(
-            dict.fromkeys((*request.excluded_keywords, *_DEFAULT_EXCLUDED_TOKENS))
-        )
+        # Exclusion keywords (SID-G02): None keeps the adapter's safe default;
+        # an explicit tuple — including the empty tuple — is the caller's own
+        # choice and is applied verbatim.
+        if request.excluded_keywords is None:
+            effective_excluded = _DEFAULT_EXCLUDED_TOKENS
+        else:
+            effective_excluded = tuple(dict.fromkeys(request.excluded_keywords))
 
         candidates: dict[str, DisclosureCandidate] = {}
-        for record in records:
+        for record in report.records:
             if record.sec_code != request.stock_code:
                 continue
             title = record.title
@@ -288,18 +322,11 @@ class StockInfoCompanyWikiAdapter:
                     retryable=False,
                 )
         result = tuple(candidates[key] for key in sorted(candidates))
-        if latest and not result:
-            window_start = date(
-                date.fromisoformat(as_of_date).year - _LATEST_WINDOW_YEARS, 1, 1
-            )
-            raise AdapterError(
-                f"bounded_discovery_empty: no valid {request.document_kind} candidate "
-                f"for {request.stock_code} in window "
-                f"{window_start.isoformat()}..{as_of_date}",
-                code="bounded_discovery_empty",
-                retryable=False,
-            )
-        return result
+        # A fully read window with no matching candidate is a normal,
+        # confirmed-empty answer (SID-G04): the report's window_state and
+        # total_declared distinguish "the window has no announcement of this
+        # kind" from "the company published nothing of any kind".
+        return result, report
 
     def fetch(
         self,

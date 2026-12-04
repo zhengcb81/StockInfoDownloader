@@ -118,6 +118,7 @@ class ModulePolicy(unittest.TestCase):
         }
         base = {
             "id": 1,
+            "event": "workflow_dispatch",
             "conclusion": "success",
             "head_branch": "main",
             "head_repository": {"full_name": "owner/project"},
@@ -136,12 +137,14 @@ class ModulePolicy(unittest.TestCase):
             def fetch(route):
                 if "/jobs?" in route:
                     return {"jobs": [{"name": name, "conclusion": status}]}
-                self.assertIn("event=workflow_dispatch&status=completed", route)
+                self.assertIn("status=completed&branch=main", route)
                 return {"workflow_runs": [base]}
 
             self.assertEqual(receipts.previous("abc", env, fetch), expected)
         for change in [
             {"id": 99},
+            {"event": "pull_request"},
+            {"event": "push"},
             {"head_repository": {"full_name": "fork/project"}},
             {"path": "other.yml"},
         ]:
@@ -150,6 +153,31 @@ class ModulePolicy(unittest.TestCase):
                     "abc", env, lambda _route: {"workflow_runs": [base | change]}
                 )
             )
+
+    def test_explicit_release_push_reuses_a_matching_completed_batch(self):
+        env = {
+            "GITHUB_REPOSITORY": "owner/project",
+            "GITHUB_REF_NAME": "codex/release/check",
+            "GITHUB_RUN_ID": "99",
+            "GITHUB_WORKFLOW_REF": "owner/project/.github/workflows/ci.yml@refs/heads/codex/release/check",
+        }
+        run = {
+            "id": 1,
+            "event": "push",
+            "conclusion": "success",
+            "head_branch": env["GITHUB_REF_NAME"],
+            "head_repository": {"full_name": env["GITHUB_REPOSITORY"]},
+            "path": ".github/workflows/ci.yml",
+            "html_url": "https://example.test/runs/1",
+        }
+
+        def fetch(route):
+            if "/jobs?" in route:
+                return {"jobs": [{"name": "Release verified abc", "conclusion": "success"}]}
+            self.assertIn("branch=codex%2Frelease%2Fcheck", route)
+            return {"workflow_runs": [run]}
+
+        self.assertEqual(receipts.previous("abc", env, fetch), run["html_url"])
 
 
 if __name__ == "__main__":

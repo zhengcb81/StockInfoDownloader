@@ -14,8 +14,11 @@ Run:
 
 from __future__ import annotations
 
+from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 from src.stockinfo_dl.domain.cninfo_records import filter_latest_page
 from src.stockinfo_dl.domain.cninfo_records import filter_announcements, parse_announcement
+from src.stockinfo_dl.domain.transport_states import LoadState
+from tests.unit.conftest import replay_row
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -560,3 +563,398 @@ def test_latest_cannot_include_tomorrow_china_report_via_utc_date():
         cutoff="2026-08-19", fiscal_period="H1", form_type=None,
     )
     assert records == []
+
+
+# ---------------------------------------------------------------------------
+# SID-G8 lane — six-page replay: dedup, invalid rows, honest coverage
+# ---------------------------------------------------------------------------
+
+
+def test_six_page_replay_returns_all_valid_announcements_with_honest_coverage(
+    monkeypatch,
+):
+    from tests.unit.conftest import ReplayTransport, build_six_page_replay
+
+    pages, expected_ids = build_six_page_replay()
+    transport = ReplayTransport(pages=pages)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+    )
+
+    assert report.complete is True
+    assert report.coverage_partial is False
+    assert report.coverage_reason is None
+    assert report.state == LoadState.READY
+    assert report.pages_read == 6
+    assert report.page_cap is None
+    assert report.next_page is None
+    assert report.total_declared == 161
+    assert report.covered_raw == 161
+    assert report.skipped_records == 1
+    assert report.duplicates_dropped == 1
+    assert report.window == "2024-01-01~2025-12-31"
+    assert tuple(sorted(r.announcement_id for r in report.records)) == expected_ids
+    joined = "\n".join(report.diagnostics)
+    # totals drift 160 → 161 is a diagnostic, never an abort
+    assert "totalRecordNum changed from 160 to 161" in joined
+    # the bad row on the last page is counted, not fatal
+    assert "skipped 1 invalid record" in joined
+    # the cross-page overlap is deduplicated with a diagnostic
+    assert "920000003" in joined
+    # kept record preserves the real source id and address
+    kept = {r.announcement_id: r for r in report.records}
+    assert kept["920000003"].sec_name == "示例股份"
+    assert kept["920000003"].transport_url.endswith("920000003.PDF")
+    assert len(transport.requests) == 6
+
+
+def test_six_page_replay_compat_list_entry_matches_report_records(monkeypatch):
+    from tests.unit.conftest import ReplayTransport, build_six_page_replay
+
+    pages, expected_ids = build_six_page_replay()
+    transport = ReplayTransport(pages=pages)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    records, state = CninfoAnnouncementClient().discover_announcements(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+    )
+
+    assert state == LoadState.READY
+    assert tuple(sorted(r.announcement_id for r in records)) == expected_ids
+
+
+def test_six_page_replay_page_cap_stops_with_partial_coverage(monkeypatch):
+    from tests.unit.conftest import ReplayTransport, build_six_page_replay
+
+    pages, _expected_ids = build_six_page_replay()
+    transport = ReplayTransport(pages=pages)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+        max_pages=2,
+    )
+
+    assert report.complete is False
+    assert report.coverage_reason == "page_cap_reached"
+    assert report.coverage_partial is True
+    assert report.pages_read == 2
+    assert report.page_cap == 2
+    assert report.next_page == 3
+    assert len(transport.requests) == 2
+    # every record parsed from the first two pages is returned
+    page_one_two_ids = {
+        row["announcementId"]
+        for page in (pages["1"], pages["2"])
+        for row in page["announcements"]
+    }
+    assert {r.announcement_id for r in report.records} == page_one_two_ids
+
+
+def test_six_page_replay_budget_exhaustion_returns_seen_records(monkeypatch):
+    from tests.unit.conftest import ReplayTransport, build_six_page_replay
+    from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
+
+    pages, _expected_ids = build_six_page_replay()
+    transport = ReplayTransport(pages=pages)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+    three_pages_bytes = sum(
+        len(json.dumps(pages[str(i)], ensure_ascii=False).encode("utf-8"))
+        for i in (1, 2, 3)
+    )
+    budget = ProviderAcquisitionBudget(
+        max_response_bytes=three_pages_bytes,
+        timeout_seconds=30,
+        max_cost_usd="0",
+    )
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+        budget=budget,
+    )
+
+    assert report.complete is False
+    assert report.coverage_reason == "budget_exhausted"
+    assert report.pages_read == 3
+    assert report.next_page == 4
+    assert report.covered_raw == 90
+    assert report.duplicates_dropped == 1
+    assert report.state == LoadState.READY
+    assert len(report.records) == 89
+    assert budget.response_bytes_used == three_pages_bytes
+    assert len(transport.requests) == 3
+
+
+
+@pytest.mark.parametrize("query", [{"fiscal_year": 2024}, {"as_of_date": "2026-02-01"}])
+@pytest.mark.parametrize("zero_page", [1, 2])
+def test_zero_claim_keeps_valid_rows_from_the_contradictory_page(monkeypatch, query, zero_page):
+    from tests.unit.conftest import ReplayTransport
+
+    rows = [replay_row(str(920050000 + page)) for page in range(1, zero_page + 1)]
+    transport = ReplayTransport(pages={
+        str(page): {
+            "totalRecordNum": 2 if page < zero_page else 0,
+            "hasMore": page < zero_page,
+            "announcements": [row],
+        }
+        for page, row in enumerate(rows, start=1)
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report", **query,
+    )
+
+    assert result.coverage_reason == "conflicting_page_header"
+    assert result.complete is False
+    assert result.covered_raw == zero_page
+    assert [row.announcement_id for row in result.records] == [
+        row["announcementId"] for row in rows
+    ]
+    assert len(transport.requests) == zero_page
+
+
+@pytest.mark.parametrize("more", [{"hasMore": True}, {"hasMore": False, "totalpages": 2}])
+def test_zero_total_with_rows_and_a_continuation_reads_the_next_page(monkeypatch, more):
+    from tests.unit.conftest import ReplayTransport
+
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": 0, "announcements": [replay_row("920050001")], **more},
+        "2": {"totalRecordNum": 2, "hasMore": False, "announcements": [replay_row("920050002")]},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report",
+        as_of_date="2026-02-01",
+    )
+
+    assert result.complete is True
+    assert result.coverage_reason is None
+    assert [record.announcement_id for record in result.records] == ["920050001", "920050002"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"]]
+    assert any("declared zero records" in line for line in result.diagnostics)
+
+
+@pytest.mark.parametrize("has_more", [True, False])
+@pytest.mark.parametrize("advertised_total", [0, 1, 2])
+def test_empty_page_in_a_finite_window_does_not_hide_later_rows(
+    monkeypatch, has_more, advertised_total,
+):
+    from tests.unit.conftest import ReplayTransport
+
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": 2, "totalpages": 3, "hasMore": True,
+              "announcements": [replay_row("920050001")]},
+        "2": {"totalRecordNum": advertised_total, "totalpages": 3,
+              "hasMore": has_more, "announcements": []},
+        "3": {"totalRecordNum": 2, "totalpages": 3, "hasMore": False,
+              "announcements": [replay_row("920050002")]},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report", fiscal_year=2024,
+    )
+
+    assert result.complete is True
+    assert [record.announcement_id for record in result.records] == ["920050001", "920050002"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"], ["3"]]
+
+
+@pytest.mark.parametrize("advertised_total", [0, 1])
+def test_empty_page_with_provider_continuation_can_use_the_callers_finite_cap(
+    monkeypatch, advertised_total,
+):
+    from tests.unit.conftest import ReplayTransport
+
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": advertised_total, "hasMore": True, "announcements": []},
+        "2": {"totalRecordNum": 1, "hasMore": False, "announcements": [replay_row("920050001")]},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report",
+        fiscal_year=2024, max_pages=2,
+    )
+
+    assert result.complete is True
+    assert [record.announcement_id for record in result.records] == ["920050001"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"]]
+
+
+def test_empty_continuation_stops_with_the_records_already_seen(monkeypatch):
+    from tests.unit.conftest import ReplayTransport
+
+    row = replay_row("920050001")
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": 2, "hasMore": True, "announcements": [row]},
+        "2": {"totalRecordNum": 2, "hasMore": True, "announcements": []},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report", fiscal_year=2024,
+    )
+
+    assert result.coverage_reason == "short_read"
+    assert result.complete is False
+    assert result.covered_raw == 1
+    assert [record.announcement_id for record in result.records] == ["920050001"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"]]
+
+
+def test_repeated_page_stops_with_seen_records(monkeypatch):
+    from tests.unit.conftest import ReplayTransport, replay_row
+
+    row_a = replay_row("920010001")
+    row_b = replay_row("920010002")
+    transport = ReplayTransport(
+        pages={
+            "1": {"totalRecordNum": 5, "hasMore": True, "announcements": [row_a, row_b]},
+            "2": {"totalRecordNum": 5, "hasMore": True, "announcements": [row_a, row_b]},
+        },
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+    )
+
+    assert report.complete is False
+    assert report.coverage_reason == "repeated_page"
+    # The repeated page is intercepted before it is parsed or counted.
+    assert report.pages_read == 1
+    assert report.next_page == 2
+    assert report.covered_raw == 2
+    assert report.duplicates_dropped == 0
+    assert [r.announcement_id for r in report.records] == ["920010001", "920010002"]
+    assert len(transport.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("probe_payload", "expected_state"),
+    (
+        (
+            {"totalRecordNum": 3, "hasMore": False,
+             "announcements": [replay_row("920020001", title="示例公司2024年临时决议")]},
+            "window_empty",
+        ),
+        ({"totalRecordNum": 0, "hasMore": False, "announcements": []},
+         "no_announcements"),
+    ),
+)
+def test_confirmed_empty_window_is_classified_by_the_category_free_probe(
+    monkeypatch, probe_payload, expected_state
+):
+    from tests.unit.conftest import ReplayTransport
+
+    transport = ReplayTransport(
+        pages={"1": {"totalRecordNum": 0, "hasMore": False, "announcements": []}},
+        probe_page=probe_payload,
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+    )
+
+    assert report.complete is True
+    assert report.state == LoadState.CONFIRMED_EMPTY
+    assert report.window_state == expected_state
+    assert len(transport.requests) == 2  # main query + probe
+    assert transport.requests[0]["seDate"] == ["2024-01-01~2025-12-31"]
+    assert transport.requests[1]["seDate"] == [""]
+
+
+def test_failed_probe_leaves_window_state_unverified_with_diagnostic(monkeypatch):
+    from tests.unit.conftest import ReplayTransport
+    import urllib.error
+
+    class _ProbeFailureTransport(ReplayTransport):
+        def __call__(self, request, *args, **kwargs):
+            params = parse_qs_quiet(request)
+            if params.get("category", [""])[0] == "":
+                raise urllib.error.URLError("getaddrinfo failed")
+            return super().__call__(request, *args, **kwargs)
+
+    transport = _ProbeFailureTransport(
+        pages={"1": {"totalRecordNum": 0, "hasMore": False, "announcements": []}},
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+    )
+
+    assert report.complete is True
+    assert report.state == LoadState.CONFIRMED_EMPTY
+    assert report.window_state is None
+    assert any("window probe failed" in line for line in report.diagnostics)
+
+
+def parse_qs_quiet(request):
+    from urllib.parse import parse_qs as _parse_qs
+
+    return _parse_qs(
+        (getattr(request, "data", None) or b"").decode("utf-8"),
+        keep_blank_values=True,
+    )
+
+
+def test_summary_only_window_keeps_the_summary_at_client_level(monkeypatch):
+    from tests.unit.conftest import ReplayTransport, replay_row
+
+    transport = ReplayTransport(
+        pages={
+            "1": {
+                "totalRecordNum": 1,
+                "totalpages": 1,
+                "hasMore": False,
+                "announcements": [
+                    replay_row(
+                        "920030001",
+                        title="示例公司2024年年度报告摘要",
+                    )
+                ],
+            }
+        }
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2024,
+    )
+
+    # Summary exclusion is the adapter's safety layer, never the API client's.
+    assert report.state == LoadState.READY
+    assert [r.announcement_id for r in report.records] == ["920030001"]
+    assert report.records[0].title.endswith("摘要")

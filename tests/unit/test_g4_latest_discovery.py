@@ -429,7 +429,7 @@ def test_cli_latest_null_year_reaches_adapter_with_latest_request(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_latest_window_covers_three_natural_years_ending_at_as_of(monkeypatch):
+def test_latest_window_covers_the_configured_years_ending_at_as_of(monkeypatch):
     transport = _PageTransport(label="annual_cutover")
     monkeypatch.setattr("urllib.request.urlopen", transport)
 
@@ -442,10 +442,25 @@ def test_latest_window_covers_three_natural_years_ending_at_as_of(monkeypatch):
         as_of_date="2026-06-01",
     )
 
-    assert transport.requests[0]["seDate"] == ["2024-01-01~2026-06-01"]
+    # SID-G04 widened the default latest window from 2 to 3 years.
+    assert transport.requests[0]["seDate"] == ["2023-01-01~2026-06-01"]
     assert transport.requests[0]["stock"] == [f"{SEC},{ORG}"]
     assert state == LoadState.READY
     assert len(records) == 2
+
+
+def test_latest_window_years_is_configurable_per_client(monkeypatch):
+    transport = _PageTransport(label="annual_cutover")
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+    CninfoAnnouncementClient(latest_window_years=5).discover_announcements(
+        stock_code=SEC,
+        org_id=ORG,
+        document_kind="annual_report",
+        fiscal_year=None,
+        max_pages=1,
+        as_of_date="2026-06-01",
+    )
+    assert transport.requests[0]["seDate"] == ["2021-01-01~2026-06-01"]
 
 
 def test_latest_window_tracks_as_of_date_rather_than_local_today(monkeypatch):
@@ -459,7 +474,7 @@ def test_latest_window_tracks_as_of_date_rather_than_local_today(monkeypatch):
         max_pages=1,
         as_of_date="2021-05-09",
     )
-    assert transport.requests[0]["seDate"] == ["2019-01-01~2021-05-09"]
+    assert transport.requests[0]["seDate"] == ["2018-01-01~2021-05-09"]
 
 
 def test_exact_window_is_unchanged(monkeypatch):
@@ -646,8 +661,6 @@ def test_latest_honours_explicit_period_hint():
 
 
 def test_latest_drops_mismatched_security():
-    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
-
     client = _FakeClient(
         records=[
             _announce(
@@ -658,14 +671,16 @@ def test_latest_drops_mismatched_security():
             )
         ]
     )
-    with pytest.raises(AdapterError) as exc_info:
-        _adapter(client).discover(_request())
-    assert exc_info.value.code == "bounded_discovery_empty"
+    # SID-G04: a fully read window with no surviving candidate is a normal
+    # confirmed-empty answer, not an error.
+    candidates, coverage = _adapter(client).discover_with_coverage(_request())
+    assert candidates == ()
+    assert coverage.complete is True
+    assert coverage.coverage_reason is None
+    assert coverage.covered_raw == 1
 
 
 def test_latest_drops_record_without_transport_target():
-    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
-
     client = _FakeClient(
         records=[
             _announce(
@@ -676,20 +691,16 @@ def test_latest_drops_record_without_transport_target():
             )
         ]
     )
-    with pytest.raises(AdapterError) as exc_info:
-        _adapter(client).discover(_request())
-    assert exc_info.value.code == "bounded_discovery_empty"
+    candidates = _adapter(client).discover(_request())
+    assert candidates == ()
 
 
 def test_latest_drops_empty_title_record():
-    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
-
     client = _FakeClient(
         records=[_announce(announcement_id="900009003", title="   ", ms=1742472000000)]
     )
-    with pytest.raises(AdapterError) as exc_info:
-        _adapter(client).discover(_request())
-    assert exc_info.value.code == "bounded_discovery_empty"
+    candidates = _adapter(client).discover(_request())
+    assert candidates == ()
 
 
 def test_latest_keeps_distinct_announcement_ids_for_same_period():
@@ -858,43 +869,71 @@ def test_adapter_returns_only_full_text_after_summary_exclusion(monkeypatch):
     assert "摘要" not in candidates[0].title
 
 
-def test_page_budget_exhaustion_is_not_reported_as_complete(monkeypatch):
+def test_page_cap_stops_with_records_and_reports_partial_coverage(monkeypatch):
     transport = _PageTransport(label="over_five_pages")
     monkeypatch.setattr("urllib.request.urlopen", transport)
     budget = _budget(1048576)
 
-    with pytest.raises(CninfoApiError) as exc_info:
-        CninfoAnnouncementClient().discover_announcements(
-            stock_code=SEC,
-            org_id=ORG,
-            document_kind="annual_report",
-            fiscal_year=None,
-            max_pages=5,
-            as_of_date="2026-06-01",
-            budget=budget,
-        )
-
-    assert exc_info.value.error_code == "discovery_incomplete"
-    assert exc_info.value.retryable is False
+    # Compat list entry: the records read so far are returned, never discarded.
+    records, state = CninfoAnnouncementClient().discover_announcements(
+        stock_code=SEC,
+        org_id=ORG,
+        document_kind="annual_report",
+        fiscal_year=None,
+        max_pages=5,
+        as_of_date="2026-06-01",
+        budget=budget,
+    )
+    assert state == LoadState.READY
+    assert len(records) == 5
     assert len(transport.requests) == 5
     assert budget.response_bytes_used == transport.body_bytes > 0
 
+    # Report entry: the same read also carries honest coverage facts.
+    transport2 = _PageTransport(label="over_five_pages")
+    monkeypatch.setattr("urllib.request.urlopen", transport2)
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code=SEC,
+        org_id=ORG,
+        document_kind="annual_report",
+        fiscal_year=None,
+        max_pages=5,
+        as_of_date="2026-06-01",
+    )
+    assert report.coverage_partial is True
+    assert report.coverage_reason == "page_cap_reached"
+    assert report.complete is False
+    assert report.pages_read == 5
+    assert report.page_cap == 5
+    assert report.next_page == 6
+    assert report.total_declared == 6
+    assert report.covered_raw == 5
+    assert any("page cap" in line for line in report.diagnostics)
 
-def test_complete_window_without_valid_candidate_raises_bounded_discovery_empty(
+
+def test_complete_window_without_valid_candidate_returns_confirmed_empty(
     monkeypatch,
 ):
     transport = _PageTransport(label="all_future")
     monkeypatch.setattr("urllib.request.urlopen", transport)
 
-    from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterError
+    # SID-G04: a covered window with zero valid candidates answers with an
+    # empty result and honest coverage, not an exception.  The category-free
+    # probe classifies the confirmed-empty window for the caller.
+    candidates, coverage = _adapter(CninfoAnnouncementClient()).discover_with_coverage(
+        _request(as_of_date="2026-06-01")
+    )
 
-    with pytest.raises(AdapterError, match="bounded_discovery_empty") as exc_info:
-        _adapter(CninfoAnnouncementClient()).discover(_request(as_of_date="2026-06-01"))
-
-    assert exc_info.value.code == "bounded_discovery_empty"
-    assert exc_info.value.retryable is False
-    assert "2024-01-01" in str(exc_info.value)
-    assert "2026-06-01" in str(exc_info.value)
+    assert candidates == ()
+    assert coverage.complete is True
+    assert coverage.coverage_reason is None
+    assert coverage.coverage_partial is False
+    assert coverage.state == LoadState.CONFIRMED_EMPTY
+    assert coverage.window == "2023-01-01~2026-06-01"
+    assert coverage.total_declared == 1
+    # The probe saw a real announcement in the window, so this is an empty
+    # result for the requested kind, not a company without announcements.
+    assert coverage.window_state == "window_empty"
 
 
 def test_one_budget_is_shared_by_every_page_of_one_discovery(monkeypatch):
@@ -921,15 +960,20 @@ def test_shared_budget_stops_before_the_next_page_request(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", transport)
     budget = _budget(len(json.dumps(transport.pages["1"]).encode("utf-8")))
 
-    from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
-
-    with pytest.raises(AcquisitionBudgetExceeded):
-        _adapter(CninfoAnnouncementClient()).discover(
-            _request(as_of_date="2026-06-01", max_pages=5),
-            acquisition_budget=budget,
-        )
+    # SID-G03: a budget-exhausted stop hands back the records read so far
+    # with the real coverage reason instead of discarding page 1.
+    candidates, coverage = _adapter(CninfoAnnouncementClient()).discover_with_coverage(
+        _request(as_of_date="2026-06-01", max_pages=5),
+        acquisition_budget=budget,
+    )
 
     assert len(transport.requests) == 1
+    assert coverage.complete is False
+    assert coverage.coverage_reason == "budget_exhausted"
+    assert coverage.coverage_partial is True
+    assert coverage.pages_read == 1
+    assert coverage.next_page == 2
+    assert budget.response_bytes_used == transport.body_bytes
 
 
 def test_bounded_read_never_requests_unbounded_chunks(monkeypatch):
@@ -1014,9 +1058,19 @@ def test_adapter_version_is_1_3_0():
 
 
 @pytest.mark.parametrize(
-    "contradiction", ("short_final_page", "more_after_zero", "more_after_final")
+    ("contradiction", "expected_reason", "expected_complete"),
+    (
+        # declared 3 records, final page delivered 2 → honest short read
+        ("short_final_page", "short_read", False),
+        # A zero total with a continuation marker cannot prove an empty window.
+        ("more_after_zero", "conflicting_page_header", False),
+        # final page reached, all records received, but hasMore=true still set
+        ("more_after_final", "conflicting_page_header", False),
+    ),
 )
-def test_latest_rejects_conflicting_page_completion_facts(monkeypatch, contradiction):
+def test_upstream_header_contradictions_are_diagnosed_never_raised(
+    monkeypatch, contradiction, expected_reason, expected_complete
+):
     page = _fixture("annual_cutover")["pages"]["1"]
     if contradiction == "short_final_page":
         page["totalRecordNum"] = 3
@@ -1029,14 +1083,28 @@ def test_latest_rejects_conflicting_page_completion_facts(monkeypatch, contradic
         page["hasMore"] = True
     transport = _PageTransport(pages={"1": page})
     monkeypatch.setattr("urllib.request.urlopen", transport)
-    with pytest.raises(CninfoApiError) as caught:
-        CninfoAnnouncementClient().discover_announcements(
-            stock_code=SEC,
-            org_id=ORG,
-            document_kind="annual_report",
-            as_of_date="2026-02-01",
-            fiscal_year=None,
-        )
-    assert caught.value.error_code == "discovery_incomplete"
-    assert caught.value.retryable is False
-    assert len(transport.requests) == 1
+
+    # SID-G03: header contradictions are recorded as diagnostics and return
+    # what was parsed; they never abort the discovery or raise.
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code=SEC,
+        org_id=ORG,
+        document_kind="annual_report",
+        as_of_date="2026-02-01",
+        fiscal_year=None,
+    )
+    assert report.complete is expected_complete
+    assert report.coverage_reason == expected_reason
+    if contradiction == "more_after_zero":
+        assert report.records == ()
+        assert report.state == LoadState.INFRASTRUCTURE_FAIL
+        assert report.window_state is None
+        assert len(transport.requests) == 1
+    else:
+        # The parsed records survive every contradiction.
+        assert [record.announcement_id for record in report.records] == [
+            "900001001"
+        ]
+        assert report.state == LoadState.READY
+        assert len(transport.requests) == 1
+        assert report.diagnostics, "contradiction must leave a diagnostic"

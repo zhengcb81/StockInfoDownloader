@@ -90,8 +90,11 @@ def test_bounded_discovery_shares_bytes_across_pages_and_stops_before_next_reque
     from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
     from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
+    # A page that declares more records and pages so the shared discovery
+    # really must issue the next page request (a confirmed-empty page would
+    # legitimately stop after page 1).
     body = (
-        b'{"totalRecordNum":0,"announcements":[],"totalpages":2,'
+        b'{"totalRecordNum":60,"announcements":[],"totalpages":2,'
         b'"hasMore":true}'
     )
     opened: list[_ChunkedResponse] = []

@@ -55,8 +55,14 @@ class AdapterDiscoveryRequest:
     org_id: str | None = None
     suffix: str = "periodicReports"
     allowed_keywords: tuple[str, ...] = ()
-    excluded_keywords: tuple[str, ...] = ()
-    max_pages: int = 1
+    # None (default) means "caller did not choose": the adapter applies its
+    # own safe default exclusions.  An explicit tuple — including the empty
+    # tuple — takes over completely, so passing () deliberately recalls
+    # summary announcements (SID-G02).
+    excluded_keywords: tuple[str, ...] | None = None
+    # None (default) reads the whole window; a positive integer caps the page
+    # walk and stops with the records read so far (SID-G03).
+    max_pages: int | None = None
     # Trailing optional fields added by G4-SID-LATEST.  Everything above keeps
     # its original position so every historical exact-mode call still works.
     mode: str | None = MODE_EXACT
@@ -114,18 +120,27 @@ class AdapterDiscoveryRequest:
             if not 1990 <= self.fiscal_year <= 2200:
                 raise ValueError("fiscal_year is outside the supported range")
 
-        if (
-            isinstance(self.max_pages, bool)
-            or not isinstance(self.max_pages, int)
-            or self.max_pages <= 0
-        ):
-            raise ValueError("max_pages must be a positive integer")
-        for name in ("allowed_keywords", "excluded_keywords"):
+        if self.max_pages is not None:
+            if (
+                isinstance(self.max_pages, bool)
+                or not isinstance(self.max_pages, int)
+                or self.max_pages <= 0
+            ):
+                raise ValueError("max_pages must be None or a positive integer")
+        for name in ("allowed_keywords",):
             value = getattr(self, name)
             if not isinstance(value, tuple) or not all(
                 isinstance(item, str) and item.strip() for item in value
             ):
                 raise TypeError(f"{name} must be a tuple of non-empty strings")
+        excluded = self.excluded_keywords
+        if excluded is not None:
+            if not isinstance(excluded, tuple) or not all(
+                isinstance(item, str) and item.strip() for item in excluded
+            ):
+                raise TypeError(
+                    "excluded_keywords must be None or a tuple of non-empty strings"
+                )
 
         period = _optional_text(self.fiscal_period, "fiscal_period")
         # ``DisclosureCandidate.fiscal_period`` is upper-case (FY/H1/Q1/Q3).

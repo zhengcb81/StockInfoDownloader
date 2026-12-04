@@ -42,6 +42,10 @@ def default_config() -> Dict[str, Any]:
         "browser": {"strategy": "playwright", "headless": True},
         "download": {
             "max_pages": 5,
+            # Discovery-only optional page cap for the company-wiki CNINFO
+            # adapter.  ``None`` reads the configured window to the end
+            # (SID-G03); the legacy browser ``max_pages`` above is untouched.
+            "discovery_max_pages": None,
             "download_delay": 0.5,
         },
         "anti_crawler": {

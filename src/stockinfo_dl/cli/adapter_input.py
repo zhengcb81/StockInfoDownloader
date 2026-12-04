@@ -45,7 +45,9 @@ def decode_candidate(value: dict[str, Any]) -> DisclosureCandidate:
     )
 
 
-def decode_discovery(value: dict[str, Any], *, default_max_pages: int = 5) -> AdapterDiscoveryRequest:
+def decode_discovery(
+    value: dict[str, Any], *, default_max_pages: int | None = None
+) -> AdapterDiscoveryRequest:
     """Validate the CWP request **before** any provider/browser is constructed.
 
     ``mode``/``as_of_date``/``fiscal_period``/``form_type`` are optional wire
@@ -54,6 +56,10 @@ def decode_discovery(value: dict[str, Any], *, default_max_pages: int = 5) -> Ad
     ISO ``as_of_date`` and may leave ``fiscal_year`` null.  Unknown modes and
     malformed dates fail here, so the CLI never starts a provider for a request
     it cannot honour.
+
+    ``default_max_pages`` caps the page walk; ``None`` (the default) reads the
+    configured window to the end (SID-G03).  A caller-chosen cap stops with
+    the records read so far instead of failing.
     """
     security_id = value.get("security_id")
     if not isinstance(security_id, str) or not security_id.strip():

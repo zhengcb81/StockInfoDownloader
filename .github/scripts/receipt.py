@@ -23,10 +23,15 @@ def previous(key, env, get):
     page = 1
     while True:
         runs = get(
-            f"{route}?event=workflow_dispatch&status=completed&branch={quote(branch, safe='')}"
+            f"{route}?status=completed&branch={quote(branch, safe='')}"
             f"&per_page=100&page={page}"
         )["workflow_runs"]
         for run in runs:
+            event = run.get("event")
+            if event != "workflow_dispatch" and not (
+                event == "push" and branch.startswith("codex/release/")
+            ):
+                continue
             if (
                 str(run["id"]) == env["GITHUB_RUN_ID"]
                 or run["head_branch"] != branch

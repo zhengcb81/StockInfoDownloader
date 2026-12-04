@@ -11,6 +11,7 @@ under a ``patch("urllib.request.urlopen")`` mock to stay fully offline.
 from __future__ import annotations
 
 import datetime as _dt
+import json
 from pathlib import Path
 from urllib.parse import quote
 from unittest.mock import MagicMock, patch
@@ -462,3 +463,464 @@ def test_filing_date_returns_none_for_invalid_inputs(raw_time):
     from src.stockinfo_dl.adapters.company_wiki_adapter import _filing_date
 
     assert _filing_date(_phase2_detail_url("1222881496", raw_time)) is None
+
+
+# ---------------------------------------------------------------------------
+# SID-G8 lane — six-page replay through the adapter and the public CLI
+# ---------------------------------------------------------------------------
+
+
+def test_summary_only_window_via_real_adapter_honours_exclusion_choice(
+    monkeypatch,
+):
+    """SID-G8 replay example "只有摘要": a window whose only annual-report
+    record is the summary companion, read by the REAL adapter over the offline
+    transport.  The default exclusion answers a confirmed-empty window; an
+    explicit ``excluded_keywords=()`` recalls the summary."""
+    from src.stockinfo_dl.adapters.company_wiki_adapter import (
+        AdapterDiscoveryRequest,
+        StockInfoCompanyWikiAdapter,
+    )
+    from tests.unit.conftest import ReplayTransport, replay_row
+
+    transport = ReplayTransport(
+        pages={
+            "1": {
+                "totalRecordNum": 1,
+                "totalpages": 1,
+                "hasMore": False,
+                "announcements": [
+                    replay_row(
+                        "920100001",
+                        title="示例公司2024年年度报告摘要",
+                        sec_code="600000",
+                    )
+                ],
+            }
+        }
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    def _request(excluded):
+        return AdapterDiscoveryRequest(
+            stock_code="600000",
+            stock_name="示例公司",
+            org_id="gshk0001211",
+            suffix="periodicReports",
+            document_kind="annual_report",
+            fiscal_year=2024,
+            excluded_keywords=excluded,
+        )
+
+    adapter = StockInfoCompanyWikiAdapter(_StubDownloader())
+
+    default_candidates, default_coverage = adapter.discover_with_coverage(
+        _request(None)
+    )
+    assert default_candidates == ()
+    assert default_coverage.complete is True
+    assert default_coverage.coverage_reason is None
+    assert default_coverage.covered_raw == 1
+
+    # Same window, caller takes over: the summary is recalled with its real
+    # source id and address intact.
+    summary_candidates, _coverage = adapter.discover_with_coverage(_request(()))
+    assert [c.provider_document_id for c in summary_candidates] == ["920100001"]
+    assert summary_candidates[0].title.endswith("摘要")
+    assert summary_candidates[0].transport_url == (
+        "https://static.cninfo.com.cn/finalpage/2025-03-25/920100001.PDF"
+    )
+
+
+def test_six_page_replay_via_adapter_keeps_every_valid_candidate(monkeypatch):
+    from src.stockinfo_dl.adapters.company_wiki_adapter import (
+        AdapterDiscoveryRequest,
+        StockInfoCompanyWikiAdapter,
+    )
+    from tests.unit.conftest import ReplayTransport, build_six_page_replay
+
+    pages, expected_ids = build_six_page_replay()
+    transport = ReplayTransport(pages=pages)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    adapter = StockInfoCompanyWikiAdapter(_StubDownloader())
+    candidates, coverage = adapter.discover_with_coverage(
+        AdapterDiscoveryRequest(
+            stock_code="600000",
+            stock_name="示例公司",
+            org_id="gshk0001211",
+            suffix="periodicReports",
+            document_kind="annual_report",
+            fiscal_year=2024,
+        )
+    )
+
+    assert len(candidates) == 159
+    assert sorted(c.provider_document_id for c in candidates) == list(expected_ids)
+    assert coverage.complete is True
+    assert coverage.coverage_reason is None
+    assert coverage.skipped_records == 1
+    assert coverage.duplicates_dropped == 1
+    assert coverage.pages_read == 6
+    assert coverage.window == "2024-01-01~2025-12-31"
+
+
+def test_report_implementation_error_does_not_restart_the_compat_request():
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.domain.disclosure_contract import AdapterDiscoveryRequest
+
+    class BrokenClient(_FakeCninfoApi):
+        def discover_announcements_report(self, **kwargs):
+            raise AttributeError("fetch checkpoint programming failure")
+
+    client = BrokenClient()
+    adapter = StockInfoCompanyWikiAdapter(cninfo_client=client)
+    request = AdapterDiscoveryRequest(
+        stock_code="002594", stock_name="示例公司", document_kind="annual_report",
+        fiscal_year=2024, org_id="gshk0001211",
+    )
+    with pytest.raises(AttributeError, match="fetch checkpoint programming failure"):
+        adapter.discover_with_coverage(request)
+    assert client.discover_calls == 0
+
+
+def test_explicit_empty_excluded_keywords_recall_summary():
+    """SID-G02: an explicit ``excluded_keywords=()`` is the caller's choice and
+    must recall the annual-report summary; the None default keeps excluding it."""
+    from src.stockinfo_dl.adapters.company_wiki_adapter import (
+        AdapterDiscoveryRequest,
+        StockInfoCompanyWikiAdapter,
+    )
+
+    full = _make_announcement(
+        announcement_id="1222881496",
+        title="比亚迪股份有限公司2024年年度报告",
+    )
+    summary = _make_announcement(
+        announcement_id="1222881505",
+        title="比亚迪股份有限公司2024年年度报告摘要",
+        adjunct_url="finalpage/2025-03-25/1222881505.PDF",
+    )
+
+    def _request(excluded):
+        return AdapterDiscoveryRequest(
+            stock_code="002594",
+            stock_name="比亚迪",
+            org_id="gshk0001211",
+            suffix="periodicReports",
+            document_kind="annual_report",
+            fiscal_year=2024,
+            excluded_keywords=excluded,
+        )
+
+    api = _FakeCninfoApi(records=[full, summary])
+    adapter = StockInfoCompanyWikiAdapter(_StubDownloader(), cninfo_client=api)
+
+    default_candidates = adapter.discover(_request(None))
+    assert [c.provider_document_id for c in default_candidates] == ["1222881496"]
+
+    api.discover_calls = 0
+    explicit_empty = adapter.discover(_request(()))
+    assert [c.provider_document_id for c in explicit_empty] == [
+        "1222881496",
+        "1222881505",
+    ]
+
+    api.discover_calls = 0
+    custom = adapter.discover(_request(("不存在关键词",)))
+    assert [c.provider_document_id for c in custom] == [
+        "1222881496",
+        "1222881505",
+    ]
+
+
+def test_latest_empty_window_returns_empty_with_window_state(monkeypatch):
+    from src.stockinfo_dl.adapters.company_wiki_adapter import (
+        AdapterDiscoveryRequest,
+        StockInfoCompanyWikiAdapter,
+    )
+    from tests.unit.conftest import ReplayTransport
+
+    # A brand-new listing: nothing of any kind in the queried window.
+    transport = ReplayTransport(
+        pages={"1": {"totalRecordNum": 0, "hasMore": False, "announcements": []}},
+        probe_page={"totalRecordNum": 0, "hasMore": False, "announcements": []},
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    adapter = StockInfoCompanyWikiAdapter(_StubDownloader())
+    candidates, coverage = adapter.discover_with_coverage(
+        AdapterDiscoveryRequest(
+            stock_code="600000",
+            stock_name="示例公司",
+            org_id="gshk0001211",
+            suffix="periodicReports",
+            document_kind="annual_report",
+            fiscal_year=None,
+            mode="latest_as_of",
+            as_of_date="2026-06-01",
+        )
+    )
+
+    # SID-G04: confirmed-empty latest discovery answers () — no exception.
+    assert candidates == ()
+    assert coverage.complete is True
+    assert coverage.state.value == "confirmed_empty"
+    assert coverage.window_state == "no_announcements"
+    assert coverage.window == "2023-01-01~2026-06-01"
+
+
+# ---------------------------------------------------------------------------
+# SID-G8 lane — public CLI calls over the offline replay transport
+# ---------------------------------------------------------------------------
+
+
+def _cli_env(monkeypatch, root):
+    """Point CLI logs and feedback receipts at the test-owned temp root."""
+    monkeypatch.setenv("RESEARCH_FEEDBACK_STATE_ROOT", str(root / "state"))
+    monkeypatch.setattr(
+        "src.stockinfo_dl.cli.company_wiki_adapter_cli.load_config",
+        lambda *_a, **_k: {
+            "save_dir": str(root / "downloads"),
+            "download": {"max_pages": 5, "discovery_max_pages": None,
+                         "download_delay": 0.0},
+        },
+    )
+
+
+def _cli_invoke(monkeypatch, payload):
+    import io
+    import json as _json
+
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
+
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(_json.dumps(payload, ensure_ascii=False)))
+    monkeypatch.setattr(cli.sys, "stdout", stdout)
+    monkeypatch.setattr(cli.sys, "stderr", stderr)
+    code = cli.main(["discover"])
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def test_cli_latest_empty_window_exits_zero_with_coverage(monkeypatch, tmp_path):
+    from tests.unit.conftest import ReplayTransport
+
+    _cli_env(monkeypatch, tmp_path)
+    transport = ReplayTransport(
+        pages={"1": {"totalRecordNum": 0, "hasMore": False, "announcements": []}},
+        probe_page={"totalRecordNum": 0, "hasMore": False, "announcements": []},
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    code, stdout, stderr = _cli_invoke(
+        monkeypatch,
+        {
+            "entity": "示例公司",
+            "security_id": "600000",
+            "document_kind": "annual_report",
+            "mode": "latest_as_of",
+            "fiscal_year": None,
+            "as_of_date": "2026-06-01",
+            "org_id": "gshk0001211",
+            "acquisition_budget": {
+                "schema_version": "1.0",
+                "max_response_bytes": 1048576,
+                "timeout_seconds": 20,
+                "max_cost_usd": "0",
+            },
+        },
+    )
+
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert payload["candidates"] == []
+    assert payload["coverage"]["complete"] is True
+    assert payload["coverage"]["coverage_partial"] is False
+    assert payload["coverage"]["window_state"] == "no_announcements"
+    assert payload["coverage"]["window"] == "2023-01-01~2026-06-01"
+
+
+def test_cli_six_page_replay_reports_skipped_and_duplicate_counts(
+    monkeypatch, tmp_path
+):
+    from tests.unit.conftest import ReplayTransport, build_six_page_replay
+
+    _cli_env(monkeypatch, tmp_path)
+    pages, expected_ids = build_six_page_replay()
+    transport = ReplayTransport(pages=pages)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    code, stdout, stderr = _cli_invoke(
+        monkeypatch,
+        {
+            "entity": "示例公司",
+            "security_id": "600000",
+            "document_kind": "annual_report",
+            "fiscal_year": 2024,
+            "org_id": "gshk0001211",
+        },
+    )
+
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    ids = sorted(item["provider_document_id"] for item in payload["candidates"])
+    assert ids == list(expected_ids)
+    coverage = payload["coverage"]
+    assert coverage["complete"] is True
+    assert coverage["pages_read"] == 6
+    assert coverage["skipped_records"] == 1
+    assert coverage["duplicates_dropped"] == 1
+    assert coverage["covered_raw"] == 161
+    assert coverage["total_declared"] == 161
+    assert coverage["next_page"] is None
+
+
+def test_cli_budget_stop_returns_seen_records_with_reason(monkeypatch, tmp_path):
+    from tests.unit.conftest import ReplayTransport, build_six_page_replay
+
+    _cli_env(monkeypatch, tmp_path)
+    pages, _expected_ids = build_six_page_replay()
+    transport = ReplayTransport(pages=pages)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+    three_pages_bytes = sum(
+        len(json.dumps(pages[str(i)], ensure_ascii=False).encode("utf-8"))
+        for i in (1, 2, 3)
+    )
+
+    code, stdout, stderr = _cli_invoke(
+        monkeypatch,
+        {
+            "entity": "示例公司",
+            "security_id": "600000",
+            "document_kind": "annual_report",
+            "fiscal_year": 2024,
+            "org_id": "gshk0001211",
+            "acquisition_budget": {
+                "schema_version": "1.0",
+                "max_response_bytes": three_pages_bytes,
+                "timeout_seconds": 20,
+                "max_cost_usd": "0",
+            },
+        },
+    )
+
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert len(payload["candidates"]) == 89
+    coverage = payload["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["coverage_partial"] is True
+    assert coverage["coverage_reason"] == "budget_exhausted"
+    assert coverage["pages_read"] == 3
+    assert coverage["next_page"] == 4
+    assert payload["acquisition_usage"]["response_bytes"] == three_pages_bytes
+
+
+def test_cli_failed_connection_log_locates_the_page(monkeypatch, tmp_path):
+    """A genuinely failed connection keeps logs that identify the page that
+    was being dispatched when the transport broke."""
+    import urllib.error
+
+    from tests.unit.conftest import ReplayTransport, replay_row
+
+    _cli_env(monkeypatch, tmp_path)
+
+    class _BreakOnPageThreeTransport(ReplayTransport):
+        def __call__(self, request, *args, **kwargs):
+            params = parse_qs_from(request)
+            if params.get("pageNum", ["1"])[0] == "3":
+                raise urllib.error.URLError("connection reset by peer")
+            return super().__call__(request, *args, **kwargs)
+
+    def parse_qs_from(request):
+        from urllib.parse import parse_qs
+
+        return parse_qs(
+            (getattr(request, "data", None) or b"").decode("utf-8"),
+            keep_blank_values=True,
+        )
+
+    row_a = replay_row("920040001")
+    row_b = replay_row("920040002")
+    transport = _BreakOnPageThreeTransport(
+        pages={
+            "1": {"totalRecordNum": 90, "totalpages": 3, "hasMore": True,
+                  "announcements": [row_a]},
+            "2": {"totalRecordNum": 90, "totalpages": 3, "hasMore": True,
+                  "announcements": [row_b]},
+            "3": {"totalRecordNum": 90, "totalpages": 3, "hasMore": False,
+                  "announcements": [replay_row("920040003")]},
+        }
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    code, stdout, stderr = _cli_invoke(
+        monkeypatch,
+        {
+            "entity": "示例公司",
+            "security_id": "600000",
+            "document_kind": "annual_report",
+            "fiscal_year": 2024,
+            "org_id": "gshk0001211",
+        },
+    )
+
+    # Pages 1-2 parsed, page 3 broke: the seen records are handed back with
+    # the real coverage reason, so the caller can resume or audit.
+    assert code == 0, stderr
+    payload = json.loads(stdout)
+    assert [item["provider_document_id"] for item in payload["candidates"]] == [
+        "920040001",
+        "920040002",
+    ]
+    coverage = payload["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["coverage_partial"] is True
+    assert coverage["coverage_reason"] == "transport_interrupted"
+    assert coverage["pages_read"] == 2
+    assert coverage["next_page"] == 3
+
+    # The run journal under the test-owned state root locates the page.
+    state_root = tmp_path / "state"
+    journals = [
+        path
+        for path in state_root.rglob("*.json*")
+        if path.is_file()
+    ]
+    texts = "\n".join(
+        path.read_text(encoding="utf-8", errors="replace") for path in journals
+    )
+    assert "announcement-page" in texts
+    assert '"page": 3' in texts or '"page":3' in texts
+
+
+def test_cli_page_one_failure_keeps_typed_error_contract(monkeypatch, tmp_path):
+    """With nothing read yet, a broken transport still fails the call instead
+    of masquerading as a confirmed-empty result."""
+    import urllib.error
+
+    from tests.unit.conftest import ReplayTransport
+
+    _cli_env(monkeypatch, tmp_path)
+
+    def _broken(*_args, **_kwargs):
+        raise urllib.error.URLError("getaddrinfo failed")
+
+    monkeypatch.setattr("urllib.request.urlopen", _broken)
+
+    code, stdout, stderr = _cli_invoke(
+        monkeypatch,
+        {
+            "entity": "示例公司",
+            "security_id": "600000",
+            "document_kind": "annual_report",
+            "fiscal_year": 2024,
+            "org_id": "gshk0001211",
+        },
+    )
+
+    assert code == 1
+    assert stdout == ""
+    error = json.loads(stderr)["error"]
+    assert error["retryable"] is True

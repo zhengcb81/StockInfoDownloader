@@ -9,6 +9,7 @@
   },
   "download": {
     "max_pages": 5,
+    "discovery_max_pages": null,
     "download_delay": 0.5
   },
   "anti_crawler": {
