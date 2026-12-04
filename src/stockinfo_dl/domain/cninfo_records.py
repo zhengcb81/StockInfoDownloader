@@ -78,7 +78,7 @@ COVERAGE_CONFLICTING_HEADER = "conflicting_page_header"
 
 # The window probe distinguishes a confirmed-empty read: the company published
 # other announcement kinds in the window (``window_empty``) versus no
-# announcements of any kind (``no_announcements``).
+# announcements in CNINFO's date-unrestricted archive (``no_announcements``).
 WINDOW_STATE_EMPTY = "window_empty"
 WINDOW_STATE_NO_ANNOUNCEMENTS = "no_announcements"
 

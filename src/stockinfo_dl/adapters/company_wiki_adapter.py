@@ -229,11 +229,10 @@ class StockInfoCompanyWikiAdapter:
                 call_args["fiscal_year"] = request.fiscal_year
             if acquisition_budget is not None:
                 call_args["budget"] = acquisition_budget
-            try:
-                report = self._cninfo_client.discover_announcements_report(**call_args)
-            except AttributeError:
-                # Compatibility client without the report entry: same logic,
-                # projected onto the legacy two-tuple reply.
+            discover_report = getattr(self._cninfo_client, "discover_announcements_report", None)
+            if callable(discover_report):
+                report = discover_report(**call_args)
+            else:
                 records, state = self._cninfo_client.discover_announcements(**call_args)
                 report = DiscoveryReport.from_compat(records, state)
         except CninfoApiError as exc:

@@ -1062,8 +1062,8 @@ def test_adapter_version_is_1_3_0():
     (
         # declared 3 records, final page delivered 2 → honest short read
         ("short_final_page", "short_read", False),
-        # total 0 with hasMore=true → confirmed empty of a contradictory header
-        ("more_after_zero", None, True),
+        # A zero total with a continuation marker cannot prove an empty window.
+        ("more_after_zero", "conflicting_page_header", False),
         # final page reached, all records received, but hasMore=true still set
         ("more_after_final", "conflicting_page_header", False),
     ),
@@ -1097,9 +1097,9 @@ def test_upstream_header_contradictions_are_diagnosed_never_raised(
     assert report.coverage_reason == expected_reason
     if contradiction == "more_after_zero":
         assert report.records == ()
-        assert report.state == LoadState.CONFIRMED_EMPTY
-        assert report.window_state == "no_announcements"
-        assert len(transport.requests) == 2  # main query + category-free probe
+        assert report.state == LoadState.INFRASTRUCTURE_FAIL
+        assert report.window_state is None
+        assert len(transport.requests) == 1
     else:
         # The parsed records survive every contradiction.
         assert [record.announcement_id for record in report.records] == [

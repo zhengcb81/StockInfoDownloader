@@ -764,6 +764,8 @@ def test_confirmed_empty_window_is_classified_by_the_category_free_probe(
     assert report.state == LoadState.CONFIRMED_EMPTY
     assert report.window_state == expected_state
     assert len(transport.requests) == 2  # main query + probe
+    assert transport.requests[0]["seDate"] == ["2024-01-01~2025-12-31"]
+    assert transport.requests[1]["seDate"] == [""]
 
 
 def test_failed_probe_leaves_window_state_unverified_with_diagnostic(monkeypatch):

@@ -160,9 +160,9 @@ class CninfoAnnouncementClient:
         repeating one page, the records seen so far are returned with
         ``coverage_partial=True`` and a stable ``coverage_reason`` instead of an
         exception.  ``window_state`` classifies a confirmed-empty read as
-        ``window_empty`` (the company published other announcement kinds in the
-        window) or ``no_announcements`` (nothing of any kind), proven by one
-        category-free probe query.
+        ``window_empty`` (CNINFO has announcements, with no match for the
+        requested window and filters) or ``no_announcements`` (CNINFO's
+        date-unrestricted history contains no announcements for the company).
         """
         return self._discover_window(
             stock_code=stock_code,
@@ -374,11 +374,12 @@ class CninfoAnnouncementClient:
                 break
             if meta.total == 0:
                 if meta.has_more or (meta.totalpages is not None and meta.totalpages > 1):
+                    reason = COVERAGE_CONFLICTING_HEADER
                     diagnostics.append(
                         f"page {page_num}: upstream declared zero records but "
-                        f"hasMore={meta.has_more}, totalpages={meta.totalpages}; "
-                        "treating the query as confirmed empty"
+                        f"hasMore={meta.has_more}, totalpages={meta.totalpages}"
                     )
+                    break
                 complete = True
                 break
             for record in page_records:
@@ -439,7 +440,6 @@ class CninfoAnnouncementClient:
             window_state, probe_diagnostic = self._probe_window_state(
                 stock_code=stock_code,
                 org_id=org_id,
-                se_date=se_date,
                 budget=budget,
             )
             if probe_diagnostic is not None:
@@ -466,15 +466,12 @@ class CninfoAnnouncementClient:
         *,
         stock_code: str,
         org_id: str,
-        se_date: str,
         budget: ProviderAcquisitionBudget | None,
     ) -> tuple[str | None, str | None]:
-        """Classify one confirmed-empty window with a category-free probe.
+        """Check whether CNINFO has any archive entries for this company.
 
-        ``window_empty`` means the company published other announcement kinds
-        in the queried window; ``no_announcements`` means nothing of any kind
-        was published in it.  A probe failure never invents a classification —
-        it records a diagnostic and leaves ``window_state`` unset.
+        The discovery window and filters still govern every returned
+        candidate. A failed history probe leaves the distinction unverified.
         """
         sc = stock_code.lstrip()
         column = "sse" if sc.startswith("6") else "szse"
@@ -485,7 +482,7 @@ class CninfoAnnouncementClient:
                 "column": column,
                 "tabName": "fulltext",
                 "stock": f"{stock_code},{org_id}",
-                "seDate": se_date,
+                "seDate": "",
                 "category": "",
                 "isHLtitle": "true",
             }
@@ -493,12 +490,16 @@ class CninfoAnnouncementClient:
         checkpoint("window-probe", "dispatching", sent="unknown")
         try:
             payload = self._transport.post_json(body, budget=budget)
-            total, _raw, _totalpages, _has_more = validated_page(payload)
+            total, raw, total_pages, has_more = validated_page(payload)
         except (AcquisitionBudgetExceeded, CninfoApiError) as exc:
             checkpoint("window-probe", "observed", sent="sent", classified=False)
             kind = getattr(exc, "error_code", None) or type(exc).__name__
             return None, f"window probe failed ({kind}); empty-window classification left unverified"
-        checkpoint("window-probe", "observed", sent="sent", classified=True, total=total)
+        conflicting_empty = total == 0 and (bool(raw) or has_more or (total_pages or 0) > 1)
+        checkpoint("window-probe", "observed", sent="sent",
+                   classified=not conflicting_empty, total=total)
+        if conflicting_empty:
+            return None, "window probe returned contradictory totals; archive classification left unverified"
         if total == 0:
             return WINDOW_STATE_NO_ANNOUNCEMENTS, None
         return WINDOW_STATE_EMPTY, None

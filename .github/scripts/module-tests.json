@@ -1,0 +1,13 @@
+{
+  "smoke": [
+    "tests/unit/test_provider_error_contract.py"
+  ],
+  "marks": {
+    "linux": "not live and not windows_only",
+    "windows": "not live"
+  },
+  "roots": [
+    "tests",
+    "tools/anti_trick_gate_spec/tests"
+  ]
+}

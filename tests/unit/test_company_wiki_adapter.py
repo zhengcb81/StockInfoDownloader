@@ -565,6 +565,25 @@ def test_six_page_replay_via_adapter_keeps_every_valid_candidate(monkeypatch):
     assert coverage.window == "2024-01-01~2025-12-31"
 
 
+def test_report_implementation_error_does_not_restart_the_compat_request():
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.domain.disclosure_contract import AdapterDiscoveryRequest
+
+    class BrokenClient(_FakeCninfoApi):
+        def discover_announcements_report(self, **kwargs):
+            raise AttributeError("fetch checkpoint programming failure")
+
+    client = BrokenClient()
+    adapter = StockInfoCompanyWikiAdapter(cninfo_client=client)
+    request = AdapterDiscoveryRequest(
+        stock_code="002594", stock_name="示例公司", document_kind="annual_report",
+        fiscal_year=2024, org_id="gshk0001211",
+    )
+    with pytest.raises(AttributeError, match="fetch checkpoint programming failure"):
+        adapter.discover_with_coverage(request)
+    assert client.discover_calls == 0
+
+
 def test_explicit_empty_excluded_keywords_recall_summary():
     """SID-G02: an explicit ``excluded_keywords=()`` is the caller's choice and
     must recall the annual-report summary; the None default keeps excluding it."""
