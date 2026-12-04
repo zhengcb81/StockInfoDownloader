@@ -752,13 +752,17 @@ def test_zero_total_with_rows_and_a_continuation_reads_the_next_page(monkeypatch
 
 
 @pytest.mark.parametrize("has_more", [True, False])
-def test_empty_page_in_a_finite_window_does_not_hide_later_rows(monkeypatch, has_more):
+@pytest.mark.parametrize("advertised_total", [0, 1, 2])
+def test_empty_page_in_a_finite_window_does_not_hide_later_rows(
+    monkeypatch, has_more, advertised_total,
+):
     from tests.unit.conftest import ReplayTransport
 
     transport = ReplayTransport(pages={
         "1": {"totalRecordNum": 2, "totalpages": 3, "hasMore": True,
               "announcements": [replay_row("920050001")]},
-        "2": {"totalRecordNum": 2, "totalpages": 3, "hasMore": has_more, "announcements": []},
+        "2": {"totalRecordNum": advertised_total, "totalpages": 3,
+              "hasMore": has_more, "announcements": []},
         "3": {"totalRecordNum": 2, "totalpages": 3, "hasMore": False,
               "announcements": [replay_row("920050002")]},
     })
@@ -771,6 +775,28 @@ def test_empty_page_in_a_finite_window_does_not_hide_later_rows(monkeypatch, has
     assert result.complete is True
     assert [record.announcement_id for record in result.records] == ["920050001", "920050002"]
     assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"], ["3"]]
+
+
+@pytest.mark.parametrize("advertised_total", [0, 1])
+def test_empty_page_with_provider_continuation_can_use_the_callers_finite_cap(
+    monkeypatch, advertised_total,
+):
+    from tests.unit.conftest import ReplayTransport
+
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": advertised_total, "hasMore": True, "announcements": []},
+        "2": {"totalRecordNum": 1, "hasMore": False, "announcements": [replay_row("920050001")]},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report",
+        fiscal_year=2024, max_pages=2,
+    )
+
+    assert result.complete is True
+    assert [record.announcement_id for record in result.records] == ["920050001"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"]]
 
 
 def test_empty_continuation_stops_with_the_records_already_seen(monkeypatch):

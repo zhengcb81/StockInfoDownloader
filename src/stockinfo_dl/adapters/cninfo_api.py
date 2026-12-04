@@ -376,61 +376,51 @@ class CninfoAnnouncementClient:
                     diagnostics.append(f"page {page_num}: {diagnostic}")
             final_page = meta.totalpages is not None and page_num >= meta.totalpages
             more_declared_pages = meta.totalpages is not None and not final_page
-            if meta.total == 0:
-                another_page = (meta.has_more and not final_page) or more_declared_pages
-                if covered_raw or another_page or meta.has_more:
+            inconsistent_zero = meta.total == 0 and (
+                covered_raw > 0 or meta.has_more or more_declared_pages
+            )
+            if inconsistent_zero:
+                diagnostics.append(
+                    f"page {page_num}: upstream declared zero records with "
+                    f"{covered_raw} raw record(s) already received, "
+                    f"hasMore={meta.has_more}, totalpages={meta.totalpages}"
+                )
+
+            # Decide continuation before evaluating the claimed total. A finite
+            # range can contain empty pages or counters reflecting a moving feed.
+            if more_declared_pages:
+                if not meta.has_more and not inconsistent_zero:
                     diagnostics.append(
-                        f"page {page_num}: upstream declared zero records with "
-                        f"{covered_raw} raw record(s) already received, "
-                        f"hasMore={meta.has_more}, totalpages={meta.totalpages}"
+                        f"page {page_num}: hasMore=false but totalpages={meta.totalpages}; "
+                        "reading the remaining declared pages"
                     )
-                    if meta.raw_count and another_page:
-                        continue
-                    reason = COVERAGE_CONFLICTING_HEADER
-                    break
+                continue
+            if meta.has_more and not final_page and (meta.raw_count or page_cap is not None):
+                continue
+
+            if inconsistent_zero:
+                reason = COVERAGE_CONFLICTING_HEADER
+                break
+            if meta.has_more and final_page:
+                reason = COVERAGE_CONFLICTING_HEADER
+                diagnostics.append(f"page {page_num}: final declared page has hasMore=true")
+                break
+            if not meta.has_more and covered_raw >= meta.total:
                 complete = True
                 break
-            if not meta.has_more:
-                if covered_raw >= meta.total:
-                    if not final_page and meta.totalpages is not None:
-                        diagnostics.append(
-                            f"page {page_num}: hasMore=false with all {meta.total} "
-                            f"declared raw record(s) received although upstream "
-                            f"declared totalpages={meta.totalpages}"
-                        )
-                    complete = True
-                    break
-                if final_page or (meta.raw_count == 0 and not more_declared_pages):
-                    reason = COVERAGE_SHORT_READ
-                    diagnostics.append(
-                        f"page {page_num}: hasMore=false with only "
-                        f"{covered_raw}/{meta.total} declared raw record(s) received"
-                    )
-                    break
-                # hasMore=false contradicts the upstream's own declaration that
-                # more records and pages exist.  Keep paging with a diagnostic
-                # instead of discarding what the remaining pages may hold
-                # (SID-G03); a following empty page stops the read honestly.
+            if final_page or meta.raw_count == 0:
+                reason = COVERAGE_SHORT_READ
                 diagnostics.append(
-                    f"page {page_num}: hasMore=false although {covered_raw}/{meta.total} "
-                    f"declared raw record(s) received and totalpages={meta.totalpages}; "
-                    "continuing"
-                )
-            elif final_page:
-                reason = COVERAGE_CONFLICTING_HEADER
-                diagnostics.append(
-                    f"page {page_num}: final declared page reached with hasMore=true "
-                    f"and {covered_raw}/{meta.total} raw record(s) received"
+                    f"page {page_num}: no usable continuation with only "
+                    f"{covered_raw}/{meta.total} declared raw record(s) received"
                 )
                 break
-            elif meta.raw_count == 0:
-                diagnostics.append(
-                    f"page {page_num}: upstream announced another page but returned no rows"
-                )
-                if not more_declared_pages and page_cap is None:
-                    reason = COVERAGE_SHORT_READ
-                    break
-            # Otherwise the upstream still declares more pages: keep paging.
+            # There are still declared records, and this page made progress
+            # despite the missing continuation signal.
+            diagnostics.append(
+                f"page {page_num}: hasMore=false with only "
+                f"{covered_raw}/{meta.total} declared raw record(s); continuing"
+            )
         records = [records_by_id[key] for key in order]
         if not complete:
             state = fail_state if not records else LoadState.READY
