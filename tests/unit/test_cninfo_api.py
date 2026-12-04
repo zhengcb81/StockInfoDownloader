@@ -729,6 +729,50 @@ def test_zero_claim_keeps_valid_rows_from_the_contradictory_page(monkeypatch, qu
     assert len(transport.requests) == zero_page
 
 
+@pytest.mark.parametrize("more", [{"hasMore": True}, {"hasMore": False, "totalpages": 2}])
+def test_zero_total_with_rows_and_a_continuation_reads_the_next_page(monkeypatch, more):
+    from tests.unit.conftest import ReplayTransport
+
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": 0, "announcements": [replay_row("920050001")], **more},
+        "2": {"totalRecordNum": 2, "hasMore": False, "announcements": [replay_row("920050002")]},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report",
+        as_of_date="2026-02-01",
+    )
+
+    assert result.complete is True
+    assert result.coverage_reason is None
+    assert [record.announcement_id for record in result.records] == ["920050001", "920050002"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"]]
+    assert any("declared zero records" in line for line in result.diagnostics)
+
+
+@pytest.mark.parametrize("has_more", [True, False])
+def test_empty_page_in_a_finite_window_does_not_hide_later_rows(monkeypatch, has_more):
+    from tests.unit.conftest import ReplayTransport
+
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": 2, "totalpages": 3, "hasMore": True,
+              "announcements": [replay_row("920050001")]},
+        "2": {"totalRecordNum": 2, "totalpages": 3, "hasMore": has_more, "announcements": []},
+        "3": {"totalRecordNum": 2, "totalpages": 3, "hasMore": False,
+              "announcements": [replay_row("920050002")]},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report", fiscal_year=2024,
+    )
+
+    assert result.complete is True
+    assert [record.announcement_id for record in result.records] == ["920050001", "920050002"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"], ["3"]]
+
+
 def test_empty_continuation_stops_with_the_records_already_seen(monkeypatch):
     from tests.unit.conftest import ReplayTransport
 

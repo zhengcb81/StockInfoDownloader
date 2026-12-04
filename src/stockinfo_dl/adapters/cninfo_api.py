@@ -374,26 +374,22 @@ class CninfoAnnouncementClient:
                 records_by_id[record.announcement_id] = merged
                 if diagnostic is not None:
                     diagnostics.append(f"page {page_num}: {diagnostic}")
-            if meta.total == 0 and covered_raw > meta.total:
-                # A later page collapsing to zero contradicts records already
-                # received; keep the parsed pages and stop honestly.
-                reason = COVERAGE_CONFLICTING_HEADER
-                diagnostics.append(
-                    f"page {page_num}: upstream declared zero records contradicting "
-                    f"{covered_raw} raw record(s) already received"
-                )
-                break
+            final_page = meta.totalpages is not None and page_num >= meta.totalpages
+            more_declared_pages = meta.totalpages is not None and not final_page
             if meta.total == 0:
-                if meta.has_more or (meta.totalpages is not None and meta.totalpages > 1):
-                    reason = COVERAGE_CONFLICTING_HEADER
+                another_page = (meta.has_more and not final_page) or more_declared_pages
+                if covered_raw or another_page or meta.has_more:
                     diagnostics.append(
-                        f"page {page_num}: upstream declared zero records but "
+                        f"page {page_num}: upstream declared zero records with "
+                        f"{covered_raw} raw record(s) already received, "
                         f"hasMore={meta.has_more}, totalpages={meta.totalpages}"
                     )
+                    if meta.raw_count and another_page:
+                        continue
+                    reason = COVERAGE_CONFLICTING_HEADER
                     break
                 complete = True
                 break
-            final_page = meta.totalpages is not None and page_num >= meta.totalpages
             if not meta.has_more:
                 if covered_raw >= meta.total:
                     if not final_page and meta.totalpages is not None:
@@ -404,7 +400,7 @@ class CninfoAnnouncementClient:
                         )
                     complete = True
                     break
-                if final_page or meta.raw_count == 0:
+                if final_page or (meta.raw_count == 0 and not more_declared_pages):
                     reason = COVERAGE_SHORT_READ
                     diagnostics.append(
                         f"page {page_num}: hasMore=false with only "
@@ -420,12 +416,6 @@ class CninfoAnnouncementClient:
                     f"declared raw record(s) received and totalpages={meta.totalpages}; "
                     "continuing"
                 )
-            elif meta.raw_count == 0:
-                reason = COVERAGE_SHORT_READ
-                diagnostics.append(
-                    f"page {page_num}: upstream announced another page but returned no rows"
-                )
-                break
             elif final_page:
                 reason = COVERAGE_CONFLICTING_HEADER
                 diagnostics.append(
@@ -433,6 +423,13 @@ class CninfoAnnouncementClient:
                     f"and {covered_raw}/{meta.total} raw record(s) received"
                 )
                 break
+            elif meta.raw_count == 0:
+                diagnostics.append(
+                    f"page {page_num}: upstream announced another page but returned no rows"
+                )
+                if not more_declared_pages and page_cap is None:
+                    reason = COVERAGE_SHORT_READ
+                    break
             # Otherwise the upstream still declares more pages: keep paging.
         records = [records_by_id[key] for key in order]
         if not complete:
