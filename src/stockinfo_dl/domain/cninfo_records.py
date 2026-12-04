@@ -223,16 +223,6 @@ def filter_page(
     fiscal_year: int,
 ) -> tuple[list[CninfoAnnouncement], LoadState, PageMeta]:
     total, raw, totalpages, has_more = validated_page(payload)
-    meta = PageMeta(
-        total=total,
-        raw_count=len(raw),
-        totalpages=totalpages,
-        has_more=has_more,
-    )
-    # Empty signal: total == 0 → CONFIRMED_EMPTY (regardless of announcements list)
-    if total == 0:
-        return [], LoadState.CONFIRMED_EMPTY, meta
-
     out: list[CninfoAnnouncement] = []
     skipped = 0
     for record in raw:
@@ -259,8 +249,9 @@ def filter_page(
         has_more=has_more,
         skipped_records=skipped,
     )
-    # Total > 0 means valid API response; READY even if filter yields 0.
-    return out, LoadState.READY, meta
+    empty = total == 0 and not raw and not has_more and (totalpages or 0) <= 1
+    state = LoadState.CONFIRMED_EMPTY if empty else LoadState.READY
+    return out, state, meta
 
 
 def filter_announcements(
@@ -289,15 +280,6 @@ def filter_latest_page(
     form_type: str | None,
 ) -> tuple[list[CninfoAnnouncement], PageMeta]:
     total, raw, totalpages, has_more = validated_page(payload)
-    meta = PageMeta(
-        total=total,
-        raw_count=len(raw),
-        totalpages=totalpages,
-        has_more=has_more,
-    )
-    if total == 0:
-        return [], meta
-
     out: list[CninfoAnnouncement] = []
     skipped = 0
     for record in raw:

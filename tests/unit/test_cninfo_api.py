@@ -699,6 +699,57 @@ def test_six_page_replay_budget_exhaustion_returns_seen_records(monkeypatch):
     assert len(transport.requests) == 3
 
 
+
+@pytest.mark.parametrize("query", [{"fiscal_year": 2024}, {"as_of_date": "2026-02-01"}])
+@pytest.mark.parametrize("zero_page", [1, 2])
+def test_zero_claim_keeps_valid_rows_from_the_contradictory_page(monkeypatch, query, zero_page):
+    from tests.unit.conftest import ReplayTransport
+
+    rows = [replay_row(str(920050000 + page)) for page in range(1, zero_page + 1)]
+    transport = ReplayTransport(pages={
+        str(page): {
+            "totalRecordNum": 2 if page < zero_page else 0,
+            "hasMore": page < zero_page,
+            "announcements": [row],
+        }
+        for page, row in enumerate(rows, start=1)
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report", **query,
+    )
+
+    assert result.coverage_reason == "conflicting_page_header"
+    assert result.complete is False
+    assert result.covered_raw == zero_page
+    assert [row.announcement_id for row in result.records] == [
+        row["announcementId"] for row in rows
+    ]
+    assert len(transport.requests) == zero_page
+
+
+def test_empty_continuation_stops_with_the_records_already_seen(monkeypatch):
+    from tests.unit.conftest import ReplayTransport
+
+    row = replay_row("920050001")
+    transport = ReplayTransport(pages={
+        "1": {"totalRecordNum": 2, "hasMore": True, "announcements": [row]},
+        "2": {"totalRecordNum": 2, "hasMore": True, "announcements": []},
+    })
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    result = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000", org_id="gshk0001211", document_kind="annual_report", fiscal_year=2024,
+    )
+
+    assert result.coverage_reason == "short_read"
+    assert result.complete is False
+    assert result.covered_raw == 1
+    assert [record.announcement_id for record in result.records] == ["920050001"]
+    assert [query["pageNum"] for query in transport.requests] == [["1"], ["2"]]
+
+
 def test_repeated_page_stops_with_seen_records(monkeypatch):
     from tests.unit.conftest import ReplayTransport, replay_row
 

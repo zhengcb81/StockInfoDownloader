@@ -363,6 +363,17 @@ class CninfoAnnouncementClient:
                     f"page {page_num}: skipped {meta.skipped_records} invalid "
                     "record(s) (missing or malformed required fields)"
                 )
+            for record in page_records:
+                prior = records_by_id.get(record.announcement_id)
+                if prior is None:
+                    records_by_id[record.announcement_id] = record
+                    order.append(record.announcement_id)
+                    continue
+                duplicates += 1
+                merged, diagnostic = merge_duplicate_records(prior, record)
+                records_by_id[record.announcement_id] = merged
+                if diagnostic is not None:
+                    diagnostics.append(f"page {page_num}: {diagnostic}")
             if meta.total == 0 and covered_raw > meta.total:
                 # A later page collapsing to zero contradicts records already
                 # received; keep the parsed pages and stop honestly.
@@ -382,17 +393,6 @@ class CninfoAnnouncementClient:
                     break
                 complete = True
                 break
-            for record in page_records:
-                prior = records_by_id.get(record.announcement_id)
-                if prior is None:
-                    records_by_id[record.announcement_id] = record
-                    order.append(record.announcement_id)
-                    continue
-                duplicates += 1
-                merged, diagnostic = merge_duplicate_records(prior, record)
-                records_by_id[record.announcement_id] = merged
-                if diagnostic is not None:
-                    diagnostics.append(f"page {page_num}: {diagnostic}")
             final_page = meta.totalpages is not None and page_num >= meta.totalpages
             if not meta.has_more:
                 if covered_raw >= meta.total:
@@ -420,6 +420,12 @@ class CninfoAnnouncementClient:
                     f"declared raw record(s) received and totalpages={meta.totalpages}; "
                     "continuing"
                 )
+            elif meta.raw_count == 0:
+                reason = COVERAGE_SHORT_READ
+                diagnostics.append(
+                    f"page {page_num}: upstream announced another page but returned no rows"
+                )
+                break
             elif final_page:
                 reason = COVERAGE_CONFLICTING_HEADER
                 diagnostics.append(

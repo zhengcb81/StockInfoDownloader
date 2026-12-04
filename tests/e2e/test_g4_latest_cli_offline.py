@@ -801,19 +801,18 @@ def test_cwp_discover_bounded_consumes_the_1_3_0_response(card_root, loopback):
     reason="committed route integration requires an explicit CWP revision",
 )
 @pytest.mark.parametrize(
-    ("label", "expected_candidates", "expected_posts"),
+    ("label", "expected_ids", "expected_posts"),
     [
-        ("annual_cutover", 1, 1),
-        # SID-G03: the whole window is read and the records are returned.
-        ("over_five_pages", 6, 6),
-        # SID-G04: confirmed empty answers () and the probe classifies it.
-        ("all_future", 0, 2),
-        # SID-G03: a short final page is diagnosed, not raised.
-        ("contradictory_final_page", 2, 1),
+        ("annual_cutover", {"900001001"}, 1),
+        # Page six is read but its document is after the request's as-of.
+        ("over_five_pages", {str(900005000 + page) for page in range(1, 6)}, 6),
+        ("all_future", set(), 2),
+        # The partial result retains the valid record before the as-of.
+        ("contradictory_final_page", {"900001001"}, 1),
     ],
 )
 def test_committed_cwp_route_consumes_candidates_or_honest_gap(
-    card_root, loopback, label, expected_candidates, expected_posts
+    card_root, loopback, label, expected_ids, expected_posts
 ):
     """Use the committed route identity/capability and real child CLI/HTTP.
 
@@ -890,7 +889,8 @@ def test_committed_cwp_route_consumes_candidates_or_honest_gap(
             )
             os.environ.update(child_env)
             candidates = adapter.discover_bounded(request, budget)
-            assert len(candidates) == expected_candidates
+            assert {candidate.provider_document_id for candidate in candidates} == expected_ids
+            assert len(candidates) == len(expected_ids)
             if label == "annual_cutover":
                 assert [
                     (c.fiscal_year, c.fiscal_period, c.provider_document_id, c.security_id)
