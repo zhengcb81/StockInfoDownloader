@@ -12,18 +12,15 @@
 
 1. **discover 新增报告入口**：`CninfoAnnouncementClient.discover_announcements_report()` 返回 `DiscoveryReport`；adapter 新增 `discover_with_coverage()`；CLI discover 响应新增 `coverage` 对象（additive，不影响既有键）。
 2. **部分结果不再丢弃**：翻页到达上限、调用方预算耗尽、传输中断、上游重复同页时，已读到的有效公告随 `coverage_partial=true` + `coverage_reason` 返回（CLI 退出码 0）；**未见任何记录时**（第 1 页即失败）维持原类型化失败退出码 1。
-3. **空窗口不再抛错**：latest 模式确认空返回 `()` + `confirmed_empty`，退出码 0；`window_state` 区分“窗口为空”（`window_empty`）与“该公司从未发过公告”（`no_announcements`，由无类别探测查询证明）。
+3. **空窗口不再抛错**：latest 模式确认空返回 `()` + `confirmed_empty`，退出码 0；`window_state` 区分“窗口为空”（`window_empty`）与“巨潮日期不限的档案查询也没有公告”（`no_announcements`，通过同一预算的档案探测）。
 4. **`excluded_keywords` 语义**：`None`（缺省）沿用默认排除“摘要”；显式传 `()` 或自定义元组完全接管（可读回年报摘要）。
 5. **latest 窗口默认 2→3 年**，`latest_window_years` 可配置（client/adapter 构造参数）。
 6. **行级坏记录跳过计数**（`skipped_records`），不再整批抛 `schema_drift`；跨页同 `announcementId` 确定性去重（仅显示字段漂移取确定性规范值；真冲突保留最新并记诊断，绝不静默覆盖）。
 
-## 当前交接
+## 验收与发布
 
-本卡施工（A/B/C）、清单逐条复查、独审（APPROVED，minor 已修）与推送均已完成，**唯一遗留动作交 ROOT：创建 PR**。
-
-- **ROOT 动作**：开 PR，base `v2-clean-rewrite` ← head `codex/s6-g8-sid-pages`（远端已推送，最新提交 `8450568`）。
-  一键链接：`https://github.com/zhengcb81/StockInfoDownloader/pull/new/codex/s6-g8-sid-pages`
-  标题建议："SID-G02..G05 公告发现完整/部分结果、确定性去重与空窗口放行"；正文要点见上方「契约变更」节与 [progress.md](progress.md)（测试/验证/独审结论、提交清单 `1208b1e8`→`8450568`）。
-- **为何交 ROOT**：本机无 `gh` CLI；GitHub connector 授权后经 API 创建 PR 返回 `403 Resource not accessible by integration`——connector 令牌对本仓缺 pull-request 写权限（`pull_requests: write`）。要么 ROOT 点链接直开，要么先补权限再让本卡 agent 重试。
-- **ROOT/CWP 知悉项**：上方「契约变更」6 条（尤其部分结果 exit 0 与空窗口 exit 0 两个退出码语义变化）；FF 可直接消费的两份离线结果随提交入库于 `handoff/`（SHA 见 progress.md）。
-- 命令、SHA、输出、旧门禁反转映射表与清单复查记录见 [progress.md](progress.md)；实现决策（include_summaries 未实现、ADAPTER_VERSION 固定 1.3.0）同见该文件。
+- 已合入正式发布线 `v2-clean-rewrite`。受测候选 `62068c36ac1deea9bb0bb637af586468bc987f7a`，合并 `e14a7eb18e33114279f0de50ebd3044390805624`。[PR #10](https://github.com/zhengcb81/StockInfoDownloader/pull/10)
+- Windows、Ubuntu、实体 wheel 安装与冷读，以及 Release verified 均成功。输入指纹 `3134e56d21ba42da6e8d0402e8008f619dda40aee87d840beb898e12d2e1b3cd`。Windows 680 个和 Ubuntu 674 个离线用例通过。 [最终发布验收](https://github.com/zhengcb81/StockInfoDownloader/actions/runs/47447151030)
+- 作者 A/B/C、原始离线结果 SHA 和独审见 [progress.md](progress.md)。总控补足档案探测、发现回退的副作用与分页矛盾。先保存本页有效记录，有明确后页就按既有预算继续；无进展且没有可据的后续边界时回报部分覆盖。空的目标查询与空的巨潮历史档案区分开。
+- 本机隔离定向 138 通过。以 CWP `ce89127b6ba1878935e2dd1e17b065e4153c88af` 的公开适配入口对本地回放服务运行组合测试，4 通过，验证候选原 ID、真实遍历的页、截止日、响应字节和零付费。最终增量由独立 agent 复核并批准。
+- 组合测试曾把两条截止日之后的公告也计入预期。现分别按具体 ID 和请求页数比较。有明确后页的空页曾导致限额测试提前结束。统一先判可信续页再判覆盖完整，原字节预算回归通过。[组合首轮](https://github.com/zhengcb81/StockInfoDownloader/actions/runs/47443811092)，[预算过渡批次](https://github.com/zhengcb81/StockInfoDownloader/actions/runs/47445229647)
