@@ -416,6 +416,34 @@ def test_cli_rejects_bad_latest_request_before_building_provider(monkeypatch):
     assert "as_of_date" in error["message"]
 
 
+def test_cli_normalizes_compact_as_of_date_before_dispatch(monkeypatch):
+    """SID-G08: the CLI path accepts ``YYYYMMDD`` and dispatches an ISO date."""
+    import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
+
+    captured: dict[str, Any] = {}
+
+    class _Adapter:
+        downloader = None
+
+        def discover_with_coverage(self, request, *, acquisition_budget=None):
+            captured["as_of_date"] = request.as_of_date
+            captured["mode"] = request.mode
+            return (), None
+
+    monkeypatch.setattr(cli, "_build_adapter", lambda _config: _Adapter())
+    code, stdout, stderr = _cli_invoke(
+        monkeypatch,
+        _latest_payload(
+            as_of_date="20260430", document_kind="prospectus", fiscal_period=None
+        ),
+    )
+
+    assert code == 0
+    assert stderr == ""
+    assert captured == {"as_of_date": "2026-04-30", "mode": "latest_as_of"}
+    assert json.loads(stdout)["candidates"] == []
+
+
 def test_cli_rejects_unknown_mode_before_building_provider(monkeypatch):
     import src.stockinfo_dl.cli.company_wiki_adapter_cli as cli
 

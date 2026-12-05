@@ -1057,24 +1057,51 @@ def test_bj_identity_resolves_from_the_official_directory(
 
 
 @pytest.mark.regression
-def test_bj_identity_resolves_a_new_listing_that_only_published_a_q1_report(monkeypatch):
-    """SID-G06: resolution is listing identity, not annual-report presence."""
-    from tests.unit.conftest import ReplayTransport
+def test_identity_resolves_a_new_listing_that_only_published_a_q1_report(monkeypatch):
+    """SID-G06: identity must not require an annual report to already exist.
 
-    seen = {}
+    A Shenzhen listing whose only announcement so far is its first quarterly
+    report: the restricted ``category_ndbg_szsh;`` query used to return nothing,
+    so identity failed as ``org_id_unresolved``.  The category-free identity
+    query finds the row and its ``orgId``.
+    """
+    from tests.unit.conftest import ReplayTransport, replay_row
 
-    class _DirectoryAndQ1(_DirectoryTransport):
-        def __call__(self, request, *args, **kwargs):
-            response = super().__call__(request, *args, **kwargs)
-            seen["last"] = self.requests[-1]
-            return response
-
-    transport = _DirectoryAndQ1(_directory_rows(("920001", "9900123456")))
+    transport = ReplayTransport(
+        pages={
+            "1": {
+                "totalRecordNum": 1,
+                "totalpages": 1,
+                "hasMore": False,
+                "announcements": [
+                    replay_row(
+                        "301999001",
+                        title="示例公司2026年第一季度报告",
+                        sec_code="301999",
+                        org_id="9900999999",
+                    )
+                ],
+            }
+        }
+    )
     monkeypatch.setattr("urllib.request.urlopen", transport)
-    # No announcement at all would be needed: the directory carries identity.
+
+    assert CninfoAnnouncementClient().resolve_org_id("301999") == "9900999999"
+    identity_request = transport.requests[0]
+    # No annual-report category restriction, and the Shenzhen column.
+    assert identity_request["category"] == [""]
+    assert identity_request["column"] == ["szse"]
+
+
+@pytest.mark.regression
+def test_bj_identity_resolves_without_any_announcement_lookup(monkeypatch):
+    """SID-G06: a BSE listing resolves from the directory alone."""
+    transport = _install_directory(
+        monkeypatch, _directory_rows(("920001", "9900123456"))
+    )
 
     assert CninfoAnnouncementClient().resolve_org_id("920001") == "9900123456"
-    assert seen["last"][0] == "GET"
+    assert [method for method, _url, _p in transport.requests] == ["GET"]
 
 
 @pytest.mark.regression
@@ -1141,8 +1168,10 @@ def test_current_bj_code_never_costs_a_directory_fetch_for_discovery(monkeypatch
     )
 
     assert [r.announcement_id for r in report.records] == ["920735001"]
-    # No GET at all: the directory is only consulted for migrated codes.
-    assert all("szse_stock.json" not in (request.get("stock") or [""])[0] for request in transport.requests)
+    # Exactly one announcement page and no directory GET: a current 92xxxx code
+    # is never re-resolved (a GET here would not even be parseable by the stub).
+    assert len(transport.requests) == 1
+    assert transport.requests[0]["column"] == ["bj"]
 
 
 @pytest.mark.regression
