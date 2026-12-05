@@ -6,7 +6,12 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlencode
 
-from .cninfo_http import ANNOUNCEMENT_API_ENDPOINT, TRANSPORT_HOSTS, CninfoHttpTransport
+from .cninfo_http import (
+    ANNOUNCEMENT_API_ENDPOINT,
+    TRANSPORT_HOSTS,
+    CninfoHttpTransport,
+    FetchedPdf,
+)
 from ..domain import constants as C
 from ..domain.cninfo_records import (
     COVERAGE_BUDGET,
@@ -45,6 +50,33 @@ _CATEGORY_PER_KIND = {
     "semi_annual_report": "category_bndbg_szsh",
     "quarterly_report": "category_yjdbg_szsh;category_sjdbg_szsh",
 }
+
+# Beijing Stock Exchange code prefixes.  A BJ listing is queried under the
+# ``bj`` column, not ``szse``: the old "6 -> sse, everything else -> szse"
+# mapping sent every BJ security (and every 8xx/43x/92x code) to the wrong
+# exchange, so discovery failed (SID-G06).
+_BJ_CODE_PREFIXES = ("8", "43", "83", "87", "92")
+
+# The official stock directory names every listed security's ``orgId`` (and its
+# current code).  BSE securities are absent from the full-text announcement
+# index, so this is the only source that can resolve their identity (SID-G06).
+STOCK_DIRECTORY_PATH = "/new/data/szse_stock.json"
+STOCK_DIRECTORY_URL = C.BASE_URL + STOCK_DIRECTORY_PATH
+
+
+def market_column(stock_code: str) -> str:
+    """Return the CNINFO ``column`` for one security code.
+
+    ``sse`` for Shanghai (6xx), ``bj`` for Beijing (8/43/83/87/92 prefixes),
+    ``szse`` for Shenzhen (000/001/002/003/300/301 and the rest).
+    """
+    code = stock_code.strip()
+    if code.startswith("6"):
+        return "sse"
+    if code.startswith(_BJ_CODE_PREFIXES):
+        return "bj"
+    return "szse"
+
 
 # Transport-family error codes that may stop a mid-read discovery and hand
 # back the records seen so far instead of discarding them.
@@ -97,6 +129,9 @@ class CninfoAnnouncementClient:
             user_agent=user_agent, timeout_seconds=timeout_seconds,
             announcement_endpoint=announcement_endpoint or ANNOUNCEMENT_API_ENDPOINT,
         )
+        # ``code -> (orgId, current code)`` built from the official directory.
+        # One fetch per client; only Beijing lookups ever populate it.
+        self._directory: dict[str, tuple[str, str]] | None = None
 
     def discover_announcements(
         self,
@@ -199,6 +234,10 @@ class CninfoAnnouncementClient:
         as diagnostics — they never abort a read or discard already-parsed
         pages.
         """
+        # An explicit org_id skips identity resolution, so re-check the code
+        # here: a pre-migration BSE code returns zero rows for the live feed and
+        # would otherwise be reported as a confirmed-empty company (SID-G06).
+        stock_code = self._current_bse_code(stock_code, budget)
         if as_of_date is not None:
             try:
                 as_of = date.fromisoformat(as_of_date)
@@ -237,6 +276,8 @@ class CninfoAnnouncementClient:
                     stock_code=stock_code,
                     document_kind=document_kind,
                     fiscal_year=fiscal_year,
+                    fiscal_period=fiscal_period,
+                    form_type=form_type,
                 )
                 return records, meta
 
@@ -454,6 +495,70 @@ class CninfoAnnouncementClient:
             diagnostics=tuple(diagnostics),
         )
 
+    def _stock_directory(
+        self, budget: ProviderAcquisitionBudget | None
+    ) -> dict[str, tuple[str, str]]:
+        """Official ``code -> (orgId, current code)`` directory, fetched once.
+
+        Beijing securities are missing from the full-text announcement index, so
+        the announcement query can never resolve them; the published stock
+        directory names each security's ``orgId`` and its current code (BSE
+        re-coded 43/83/87 → 92).  The payload is a few hundred kilobytes, so it
+        is read through the caller's byte budget once per client and reused.
+        """
+        if self._directory is not None:
+            return self._directory
+        payload = self._transport.get_json(STOCK_DIRECTORY_URL, budget=budget)
+        rows = payload.get("stockList")
+        if not isinstance(rows, list):
+            raise CninfoApiError(
+                "official stock directory is missing 'stockList'",
+                error_code="schema_drift",
+                retryable=False,
+            )
+        entries: dict[str, str] = {}
+        current_bse_code: dict[str, str] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("code") or "").strip()
+            org_id = str(row.get("orgId") or "").strip()
+            if not code or not org_id:
+                continue
+            entries[code] = org_id
+            if code.startswith("92"):
+                current_bse_code.setdefault(org_id, code)
+        directory = {
+            code: (org_id, current_bse_code.get(org_id, code))
+            for code, org_id in entries.items()
+        }
+        self._directory = directory
+        return directory
+
+    def _current_bse_code(
+        self, stock_code: str, budget: ProviderAcquisitionBudget | None
+    ) -> str:
+        """Return the code CNINFO publishes for this security today.
+
+        A pre-migration Beijing code (43/83/87) now returns zero rows from the
+        announcement feed, which would look like a confirmed-empty company.
+        Refuse it with the current code instead of answering "no documents"
+        (SID-G06).  Non-Beijing and already-current codes never touch the
+        directory.
+        """
+        code = stock_code.strip()
+        if market_column(code) != "bj" or code.startswith("92"):
+            return code
+        entry = self._stock_directory(budget).get(code)
+        if entry is None or entry[1] == code:
+            return code
+        raise CninfoApiError(
+            f"cninfo publishes Beijing security {code} as {entry[1]} "
+            "(BSE code migration); query the current code instead",
+            error_code="stock_code_migrated",
+            retryable=False,
+        )
+
     def _probe_window_state(
         self,
         *,
@@ -466,8 +571,8 @@ class CninfoAnnouncementClient:
         The discovery window and filters still govern every returned
         candidate. A failed history probe leaves the distinction unverified.
         """
-        sc = stock_code.lstrip()
-        column = "sse" if sc.startswith("6") else "szse"
+        sc = stock_code.strip()
+        column = market_column(sc)
         body = urlencode(
             {
                 "pageNum": "1",
@@ -508,29 +613,38 @@ class CninfoAnnouncementClient:
         One page of the same announcement query the legacy ``src.orgid`` module
         used, issued through ``_post_json`` so the request is streamed through
         the caller's ``ProviderAcquisitionBudget`` with ``timeout`` capped by
-        the remaining deadline.  ``None`` means the response did not
+        the remaining deadline.  The category is deliberately empty, and a
+        Beijing security is resolved from the official stock directory instead:
+        identity only needs ``secCode`` → ``orgId``, the full-text index does not
+        contain BSE codes, and restricting the query to annual reports made every
+        listing younger than one annual report cycle fail
+        ``org_id_unresolved`` (SID-G06).  ``None`` means the response did not
         unambiguously identify ``stock_code`` — a wrong security, several
         distinct org ids, or no match are all "unresolved"; the first record is
         never trusted.  Malformed payloads raise ``schema_drift`` and network
         problems keep their explicit ``CninfoApiError`` code/retryability.
         """
+        code = self._current_bse_code(stock_code, budget)
+        if market_column(code) == "bj":
+            entry = self._stock_directory(budget).get(code)
+            return entry[0] if entry is not None else None
         body = urlencode(
             {
                 "pageNum": "1",
                 "pageSize": "30",
                 "tabName": "fulltext",
-                "stock": f"{stock_code},",
-                "searchkey": stock_code,
-                "column": "sse" if stock_code.startswith("6") else "szse",
-                "category": "category_ndbg_szsh;",
+                "stock": f"{code},",
+                "searchkey": code,
+                "column": market_column(code),
+                "category": "",
                 "seDate": "",
                 "isHLtitle": "true",
             }
         ).encode("utf-8")
-        checkpoint("identity-query", "dispatching", stock_code=stock_code, sent="unknown")
+        checkpoint("identity-query", "dispatching", stock_code=code, sent="unknown")
         payload = self._transport.post_json(body, budget=budget)
         _total, raw, _totalpages, _has_more = validated_page(payload)
-        checkpoint("identity-query", "observed", stock_code=stock_code, candidate_count=len(raw), sent="sent")
+        checkpoint("identity-query", "observed", stock_code=code, candidate_count=len(raw), sent="sent")
         matches: set[str] = set()
         for record in raw:
             if not isinstance(record, dict):
@@ -539,7 +653,7 @@ class CninfoAnnouncementClient:
                     error_code="schema_drift",
                     retryable=False,
                 )
-            if str(record.get("secCode") or "") != stock_code:
+            if str(record.get("secCode") or "") != code:
                 continue
             org_id = record.get("orgId")
             if isinstance(org_id, str) and org_id.strip():
@@ -559,9 +673,9 @@ class CninfoAnnouncementClient:
         fiscal_year: int | None = None,
         se_date: str | None = None,
     ) -> bytes:
-        sc = stock_code.lstrip()
-        # Shanghai stock codes start with 6; everything else defaults to Shenzhen.
-        column = "sse" if sc.startswith("6") else "szse"
+        sc = stock_code.strip()
+        # Shanghai 6xx -> sse, Beijing 8/43/83/87/92 -> bj, otherwise Shenzhen.
+        column = market_column(sc)
         category = _CATEGORY_PER_KIND.get(document_kind, "category_ndbg_szsh")
         if se_date is None:
             # Annual reports for FY{N} are typically published in Mar-Apr of
@@ -593,7 +707,7 @@ class CninfoAnnouncementClient:
         *,
         expected_filename: str | None = None,
         budget: ProviderAcquisitionBudget | None = None,
-    ) -> Path:
+    ) -> FetchedPdf:
         return self._transport.fetch_pdf(
             transport_url, staging_dir, expected_filename=expected_filename, budget=budget,
         )

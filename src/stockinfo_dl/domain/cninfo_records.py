@@ -221,7 +221,16 @@ def filter_page(
     stock_code: str,
     document_kind: str,
     fiscal_year: int,
+    fiscal_period: str | None = None,
+    form_type: str | None = None,
 ) -> tuple[list[CninfoAnnouncement], LoadState, PageMeta]:
+    """Filter one exact-window page.
+
+    ``fiscal_period``/``form_type`` are optional narrowing hints the caller may
+    set in exact mode as well; keeping them here (next to the latest-mode
+    filters) means the announcement owner, not a downstream adapter, decides
+    which records survive (SID-G01).
+    """
     total, raw, totalpages, has_more = validated_page(payload)
     out: list[CninfoAnnouncement] = []
     skipped = 0
@@ -234,12 +243,16 @@ def filter_page(
             continue
         if parsed.sec_code != stock_code:
             continue
-        kind, year, _form_type, _period, _amended = report_metadata(
+        kind, year, form, period, _amended = report_metadata(
             parsed.title,
             category=document_kind,
             filing_date=parsed.filing_date,
         )
         if year != fiscal_year or kind != document_kind:
+            continue
+        if fiscal_period is not None and period != fiscal_period:
+            continue
+        if form_type is not None and form != form_type:
             continue
         out.append(parsed)
     meta = PageMeta(

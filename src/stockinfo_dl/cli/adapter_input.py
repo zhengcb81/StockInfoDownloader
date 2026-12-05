@@ -4,7 +4,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..domain.disclosure_contract import AdapterDiscoveryRequest, DisclosureCandidate
+from ..domain.disclosure_contract import (
+    AdapterDiscoveryRequest,
+    DisclosureCandidate,
+    normalize_iso_date,
+)
 from ..observability.logger import DiagnosticArgumentParser
 
 
@@ -53,9 +57,10 @@ def decode_discovery(
     ``mode``/``as_of_date``/``fiscal_period``/``form_type`` are optional wire
     fields added by G4-SID-LATEST.  A missing or ``null`` ``mode`` keeps the
     historical exact semantics; ``latest_as_of`` additionally requires a real
-    ISO ``as_of_date`` and may leave ``fiscal_year`` null.  Unknown modes and
-    malformed dates fail here, so the CLI never starts a provider for a request
-    it cannot honour.
+    calendar ``as_of_date`` and may leave ``fiscal_year`` null.  The compact
+    ``YYYYMMDD`` date form is normalized to ISO here instead of being rejected
+    (SID-G08).  Unknown modes and malformed dates fail here, so the CLI never
+    starts a provider for a request it cannot honour.
 
     ``default_max_pages`` caps the page walk; ``None`` (the default) reads the
     configured window to the end (SID-G03).  A caller-chosen cap stops with
@@ -72,6 +77,8 @@ def decode_discovery(
     ):
         # Historical message kept for legacy exact callers.
         raise ValueError("fiscal_year is required for CN discovery")
+    raw_as_of = value.get("as_of_date")
+    as_of_date = None if raw_as_of is None else normalize_iso_date(raw_as_of)
     # Optional provider-local hint.  company-wiki never sends it; when it is
     # present the adapter skips the downloader's org-id resolution path.
     return AdapterDiscoveryRequest(
@@ -83,7 +90,7 @@ def decode_discovery(
         suffix="periodicReports",
         max_pages=default_max_pages,
         mode=mode,
-        as_of_date=value.get("as_of_date"),
+        as_of_date=as_of_date,
         fiscal_period=value.get("fiscal_period"),
         form_type=value.get("form_type"),
     )

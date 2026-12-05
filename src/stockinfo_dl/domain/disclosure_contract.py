@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date
+import re
 from typing import Any
 
 ADAPTER_NAME = "stockinfo-cninfo"
@@ -13,7 +14,29 @@ SCHEMA_VERSION = "1.0"
 MODE_EXACT = "exact"
 MODE_LATEST_AS_OF = "latest_as_of"
 _SUPPORTED_MODES = (MODE_EXACT, MODE_LATEST_AS_OF)
-_LATEST_DOCUMENT_KINDS = frozenset({"annual_report", "semi_annual_report", "quarterly_report"})
+_COMPACT_DATE_RE = re.compile(r"\d{8}")
+
+
+def normalize_iso_date(value: Any) -> str:
+    """Return one calendar date as ``YYYY-MM-DD``.
+
+    The historical wire form is the ISO date, but callers also send the compact
+    ``YYYYMMDD`` form; both name the same day, so the compact form is
+    normalized instead of rejected (SID-G08).  Anything that is not a real
+    calendar date in either form still raises.
+    """
+    if not isinstance(value, str):
+        raise TypeError("as_of_date must be text")
+    text = value.strip()
+    if _COMPACT_DATE_RE.fullmatch(text):
+        text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(
+            "as_of_date must be an ISO calendar date (YYYY-MM-DD or YYYYMMDD)"
+        ) from exc
+    return parsed.isoformat()
 
 
 class AdapterError(RuntimeError):
@@ -86,28 +109,17 @@ class AdapterDiscoveryRequest:
 
         as_of = self.as_of_date
         if as_of is not None:
-            if not isinstance(as_of, str):
-                raise TypeError("as_of_date must be text")
-            stripped = as_of.strip()
-            try:
-                parsed = date.fromisoformat(stripped)
-            except ValueError as exc:
-                raise ValueError(
-                    "as_of_date must be an ISO calendar date (YYYY-MM-DD)"
-                ) from exc
-            # ``date.fromisoformat`` also accepts the compact YYYYMMDD form.
-            if parsed.isoformat() != stripped:
-                raise ValueError("as_of_date must be an ISO calendar date (YYYY-MM-DD)")
-            object.__setattr__(self, "as_of_date", parsed.isoformat())
+            # ``YYYYMMDD`` is the same day as the ISO form and is normalized
+            # rather than rejected (SID-G08).
+            object.__setattr__(self, "as_of_date", normalize_iso_date(as_of))
 
         if mode == MODE_LATEST_AS_OF:
             if self.as_of_date is None:
                 raise ValueError("as_of_date is required when mode is latest_as_of")
-            if self.document_kind not in _LATEST_DOCUMENT_KINDS:
-                raise ValueError(
-                    "document_kind is not supported for mode=latest_as_of: "
-                    f"{self.document_kind!r}"
-                )
+            # Every document kind may be read as-of a date: the latest window
+            # plus the title/period filters decide what is visible, so a
+            # non-periodic kind (e.g. a prospectus) is no longer rejected here
+            # (SID-G08).
 
         if self.fiscal_year is None:
             if mode == MODE_EXACT:

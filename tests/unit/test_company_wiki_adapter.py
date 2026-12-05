@@ -11,6 +11,7 @@ under a ``patch("urllib.request.urlopen")`` mock to stay fully offline.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 from pathlib import Path
 from urllib.parse import quote
@@ -107,7 +108,7 @@ class _FakeCninfoApi:
             raise self.raise_exc
         return list(self.records), self.state
 
-    def fetch_pdf(self, *, transport_url, staging_dir, expected_filename=None) -> Path:
+    def fetch_pdf(self, *, transport_url, staging_dir, expected_filename=None):
         self.fetch_calls += 1
         self.fetch_args.append(
             {
@@ -118,8 +119,15 @@ class _FakeCninfoApi:
         )
         staging_dir.mkdir(parents=True, exist_ok=True)
         path = staging_dir / (expected_filename or "test.pdf")
-        path.write_bytes(b"%PDF-1.7\n" + b"x" * (C.MIN_FILE_SIZE + 1024))
-        return path
+        body = b"%PDF-1.7\n" + b"x" * (C.MIN_FILE_SIZE + 1024)
+        path.write_bytes(body)
+        from src.stockinfo_dl.adapters.cninfo_http import FetchedPdf
+
+        # SID-G01: the download owner hands back the identity it measured while
+        # streaming, so the adapter never re-reads the staged file.
+        return FetchedPdf(
+            path=path, byte_size=len(body), sha256=hashlib.sha256(body).hexdigest()
+        )
 
 
 # ---------------------------------------------------------------------------

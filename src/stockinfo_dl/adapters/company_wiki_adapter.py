@@ -15,7 +15,6 @@ import re
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import parse_qs, urlparse
 
-from ..domain import constants as C
 from ..domain.report_metadata import report_metadata
 from ..domain.disclosure_contract import (
     ADAPTER_NAME, ADAPTER_VERSION, AdapterDiscoveryRequest, AdapterError, DisclosureCandidate, MODE_EXACT,
@@ -207,9 +206,6 @@ class StockInfoCompanyWikiAdapter:
             org_id = self._resolve_org_id(request.stock_code, acquisition_budget)
 
         latest = request.mode == MODE_LATEST_AS_OF
-        # ``__post_init__`` requires an ISO as_of_date in latest mode; the
-        # fallback only keeps the comparisons below typed as plain strings.
-        as_of_date = request.as_of_date or ""
         try:
             call_args: dict[str, Any] = {
                 "stock_code": request.stock_code,
@@ -221,12 +217,14 @@ class StockInfoCompanyWikiAdapter:
                 # latest never narrows on the caller's fiscal_year hint; the
                 # real year only comes back from the announcement metadata.
                 call_args["as_of_date"] = request.as_of_date
-                if request.fiscal_period:
-                    call_args["fiscal_period"] = request.fiscal_period
-                if request.form_type:
-                    call_args["form_type"] = request.form_type
             else:
                 call_args["fiscal_year"] = request.fiscal_year
+            # Period/form hints are the announcement owner's filters in both
+            # modes, so exact and latest share one place that decides them.
+            if request.fiscal_period:
+                call_args["fiscal_period"] = request.fiscal_period
+            if request.form_type:
+                call_args["form_type"] = request.form_type
             if acquisition_budget is not None:
                 call_args["budget"] = acquisition_budget
             discover_report = getattr(self._cninfo_client, "discover_announcements_report", None)
@@ -252,8 +250,11 @@ class StockInfoCompanyWikiAdapter:
 
         candidates: dict[str, DisclosureCandidate] = {}
         for record in report.records:
-            if record.sec_code != request.stock_code:
-                continue
+            # The announcement client already filtered this window on security,
+            # document kind, fiscal year/date cutoff and record completeness.
+            # Re-deciding those here was the duplicate metadata filter removed
+            # by SID-G01; the adapter only projects the metadata it needs and
+            # applies the two keyword choices it owns (SID-G02/SID-G05).
             title = record.title
             if matches_excluded(title, effective_excluded):
                 continue
@@ -261,33 +262,15 @@ class StockInfoCompanyWikiAdapter:
                 title, list(request.allowed_keywords)
             ):
                 continue
-            if latest:
-                if not title.strip():
-                    continue
-                if not record.adjunct_url.strip():
-                    continue
-                if record.filing_date > as_of_date:
-                    continue
             kind, year, form_type, fiscal_period, amended = _report_metadata(
                 title,
                 category=request.document_kind,
                 filing_date=record.filing_date,
             )
-            # Defense-in-depth: API client already filtered on kind+year, but
-            # the adapter re-validates to make double-distance from upstream
-            # schema drift.
-            if kind != request.document_kind:
-                continue
             if year is None:
                 # Never invent a fiscal year the announcement does not state
-                # and its category + filing date cannot uniquely attribute;
-                # exact mode equally rejects it because its year is mandatory.
-                continue
-            if not latest and year != request.fiscal_year:
-                continue
-            if request.fiscal_period and fiscal_period != request.fiscal_period:
-                continue
-            if request.form_type and form_type != request.form_type:
+                # and the announcement owner could not attribute; a candidate
+                # without a year cannot be placed.
                 continue
             candidate_id = f"cninfo:{record.announcement_id}"
             candidate = DisclosureCandidate(
@@ -359,7 +342,7 @@ class StockInfoCompanyWikiAdapter:
             }
             if acquisition_budget is not None:
                 fetch_args["budget"] = acquisition_budget
-            staged_path = self._cninfo_client.fetch_pdf(**fetch_args)
+            fetched = self._cninfo_client.fetch_pdf(**fetch_args)
         except CninfoApiError as exc:
             # Carry the upstream identity through the adapter boundary.  A bare
             # AdapterError made the CLI fall back to
@@ -373,7 +356,7 @@ class StockInfoCompanyWikiAdapter:
 
         # Resolve symlinked/case paths for staging edge check.
         try:
-            resolved = staged_path.resolve(strict=True)
+            resolved = fetched.path.resolve(strict=True)
             resolved.relative_to(allocated)
         except ValueError as exc:
             raise AdapterError(
@@ -382,32 +365,18 @@ class StockInfoCompanyWikiAdapter:
                 retryable=False,
             ) from exc
 
-        stat = resolved.stat()
-        if stat.st_size <= C.MIN_FILE_SIZE:
-            raise AdapterError(
-                "staged file is too small",
-                code="content_too_small",
-                retryable=False,
-            )
-        with resolved.open("rb") as stream:
-            if stream.read(5) != b"%PDF-":
-                raise AdapterError(
-                    "staged file failed PDF magic validation",
-                    code="pdf_magic_invalid",
-                    retryable=False,
-                )
-        digest = hashlib.sha256()
-        with resolved.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
+        # Byte size, SHA-256 and the %PDF- magic were verified by the single
+        # streaming owner (``CninfoHttpTransport``); trusting the returned
+        # facts is what removes the second and third open of the same file
+        # (SID-G01, keeps the SID-G12 single-owner WAF/HTML defence).
         return StagedDownloadReceipt(
             candidate_id=candidate.candidate_id,
             provider=candidate.provider,
             provider_document_id=candidate.provider_document_id,
             source_url=candidate.source_url,
             staged_path=str(resolved),
-            content_sha256=digest.hexdigest(),
-            byte_size=stat.st_size,
+            content_sha256=fetched.sha256,
+            byte_size=fetched.byte_size,
             mime_type="application/pdf",
             retrieved_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             http_status=200,

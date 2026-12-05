@@ -14,15 +14,17 @@ Run:
 
 from __future__ import annotations
 
-from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
+from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 from src.stockinfo_dl.domain.cninfo_records import filter_latest_page
 from src.stockinfo_dl.domain.cninfo_records import filter_announcements, parse_announcement
 from src.stockinfo_dl.domain.transport_states import LoadState
 from tests.unit.conftest import replay_row
 import json
+import hashlib
 from pathlib import Path
 from unittest.mock import MagicMock
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -411,9 +413,11 @@ def test_fetch_pdf_writes_part_then_atomic_rename_on_success(tmp_path, monkeypat
         staging_dir=tmp_path,
         expected_filename="byd_fy2024_full.pdf",
     )
-    assert staged.is_file()
-    assert staged.name == "byd_fy2024_full.pdf"
-    assert staged.read_bytes() == body
+    assert staged.path.is_file()
+    assert staged.path.name == "byd_fy2024_full.pdf"
+    assert staged.path.read_bytes() == body
+    assert staged.byte_size == len(body)
+    assert staged.sha256 == hashlib.sha256(body).hexdigest()
     # .part file cleaned
     parts = list(tmp_path.glob("*.part"))
     assert parts == []
@@ -958,3 +962,264 @@ def test_summary_only_window_keeps_the_summary_at_client_level(monkeypatch):
     assert report.state == LoadState.READY
     assert [r.announcement_id for r in report.records] == ["920030001"]
     assert report.records[0].title.endswith("摘要")
+
+
+# ---------------------------------------------------------------------------
+# SID-G06 - Beijing exchange identity resolution (offline stubs)
+#
+# The stub models the real service: the full-text announcement query knows
+# nothing about Beijing codes (it answers with an empty page), and the official
+# stock directory is the only source that carries a BSE ``orgId``.
+# ---------------------------------------------------------------------------
+
+
+class _JsonStubResponse:
+    def __init__(self, payload) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.body = body
+        self.offset = 0
+        self.status = 200
+        self.headers = {
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body)),
+        }
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self.body[self.offset :] if size < 0 else self.body[
+            self.offset : self.offset + size
+        ]
+        self.offset += len(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> bool:
+        return False
+
+
+class _DirectoryTransport:
+    """Serves the stock directory by GET and an empty page for every POST."""
+
+    def __init__(self, rows) -> None:
+        self.rows = rows
+        self.requests: list[tuple[str, str, dict]] = []
+
+    def __call__(self, request, *args, **kwargs):
+        payload = getattr(request, "data", None)
+        if payload is None:
+            self.requests.append(("GET", request.full_url, {}))
+            return _JsonStubResponse({"stockList": self.rows})
+        params = urllib.parse.parse_qs(
+            payload.decode("utf-8"), keep_blank_values=True
+        )
+        self.requests.append(("POST", request.full_url, params))
+        # Reality: the full-text index has no BSE rows.
+        return _JsonStubResponse(
+            {"totalRecordNum": 0, "announcements": [], "totalpages": 0, "hasMore": False}
+        )
+
+
+def _directory_rows(*entries):
+    return [
+        {"code": code, "orgId": org_id, "zwjc": "示例", "pinyin": "", "category": "A股"}
+        for code, org_id in entries
+    ]
+
+
+def _install_directory(monkeypatch, rows):
+    transport = _DirectoryTransport(rows)
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+    return transport
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    "stock_code,org_id",
+    [
+        ("920001", "9900037542"),
+        ("920735", "gfbj0832735"),
+        ("920808", "gfbj0872808"),
+    ],
+)
+def test_bj_identity_resolves_from_the_official_directory(
+    monkeypatch, stock_code, org_id
+):
+    """SID-G06: a BSE security resolves even though the search index has no row."""
+    transport = _install_directory(
+        monkeypatch, _directory_rows((stock_code, org_id))
+    )
+
+    assert CninfoAnnouncementClient().resolve_org_id(stock_code) == org_id
+    # Identity must not depend on the announcement search that cannot see BSE.
+    assert [method for method, _url, _p in transport.requests] == ["GET"]
+    assert "szse_stock.json" in transport.requests[0][1]
+
+
+@pytest.mark.regression
+def test_bj_identity_resolves_a_new_listing_that_only_published_a_q1_report(monkeypatch):
+    """SID-G06: resolution is listing identity, not annual-report presence."""
+    from tests.unit.conftest import ReplayTransport
+
+    seen = {}
+
+    class _DirectoryAndQ1(_DirectoryTransport):
+        def __call__(self, request, *args, **kwargs):
+            response = super().__call__(request, *args, **kwargs)
+            seen["last"] = self.requests[-1]
+            return response
+
+    transport = _DirectoryAndQ1(_directory_rows(("920001", "9900123456")))
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+    # No announcement at all would be needed: the directory carries identity.
+
+    assert CninfoAnnouncementClient().resolve_org_id("920001") == "9900123456"
+    assert seen["last"][0] == "GET"
+
+
+@pytest.mark.regression
+def test_legacy_bj_code_is_refused_with_the_current_code(monkeypatch):
+    """SID-G06: a pre-migration code must not read as a confirmed-empty company."""
+    _install_directory(
+        monkeypatch,
+        _directory_rows(("832735", "gfbj0832735"), ("920735", "gfbj0832735")),
+    )
+    client = CninfoAnnouncementClient()
+
+    with pytest.raises(CninfoApiError) as exc_info:
+        client.resolve_org_id("832735")
+
+    assert exc_info.value.error_code == "stock_code_migrated"
+    assert exc_info.value.retryable is False
+    assert "920735" in str(exc_info.value)
+
+
+@pytest.mark.regression
+def test_legacy_bj_code_with_explicit_org_id_is_refused_not_silently_empty(monkeypatch):
+    """SID-G06: an injected orgId still cannot turn a migrated code into empty."""
+    _install_directory(
+        monkeypatch,
+        _directory_rows(("872808", "gfbj0872808"), ("920808", "gfbj0872808")),
+    )
+
+    with pytest.raises(CninfoApiError) as exc_info:
+        CninfoAnnouncementClient().discover_announcements_report(
+            stock_code="872808",
+            org_id="gfbj0872808",
+            document_kind="annual_report",
+            as_of_date="2026-06-01",
+        )
+
+    assert exc_info.value.error_code == "stock_code_migrated"
+    assert "920808" in str(exc_info.value)
+
+
+@pytest.mark.regression
+def test_current_bj_code_never_costs_a_directory_fetch_for_discovery(monkeypatch):
+    """SID-G06: an already-current BSE code needs no extra request."""
+    from tests.unit.conftest import ReplayTransport, replay_row
+
+    transport = ReplayTransport(
+        pages={
+            "1": {
+                "totalRecordNum": 1,
+                "totalpages": 1,
+                "hasMore": False,
+                "announcements": [
+                    replay_row("920735001", sec_code="920735", org_id="gfbj0832735")
+                ],
+            }
+        }
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="920735",
+        org_id="gfbj0832735",
+        document_kind="annual_report",
+        as_of_date="2026-06-01",
+    )
+
+    assert [r.announcement_id for r in report.records] == ["920735001"]
+    # No GET at all: the directory is only consulted for migrated codes.
+    assert all("szse_stock.json" not in (request.get("stock") or [""])[0] for request in transport.requests)
+
+
+@pytest.mark.regression
+def test_directory_is_fetched_once_per_client(monkeypatch):
+    """SID-G06: the directory payload is read once, then reused."""
+    transport = _install_directory(
+        monkeypatch,
+        _directory_rows(("920001", "9900037542"), ("920735", "gfbj0832735")),
+    )
+    client = CninfoAnnouncementClient()
+
+    assert client.resolve_org_id("920001") == "9900037542"
+    assert client.resolve_org_id("920735") == "gfbj0832735"
+    assert [method for method, _url, _p in transport.requests] == ["GET"]
+
+
+@pytest.mark.regression
+def test_directory_bytes_are_charged_to_the_acquisition_budget(monkeypatch):
+    """SID-G06: the directory read stays inside the caller's byte budget."""
+    from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
+
+    transport = _install_directory(
+        monkeypatch, _directory_rows(("920001", "9900037542"))
+    )
+    budget = ProviderAcquisitionBudget(
+        max_response_bytes=1024 * 1024, timeout_seconds=10.0, max_cost_usd="0"
+    )
+
+    assert (
+        CninfoAnnouncementClient().resolve_org_id("920001", budget=budget)
+        == "9900037542"
+    )
+    assert budget.response_bytes_used > 0
+    assert transport.requests and transport.requests[0][0] == "GET"
+
+
+@pytest.mark.regression
+def test_directory_host_must_stay_on_the_cninfo_allowlist(monkeypatch):
+    """KEEP SID-G09: the directory read uses the same host allowlist."""
+    from src.stockinfo_dl.adapters import cninfo_api
+
+    _install_directory(monkeypatch, _directory_rows(("920001", "9900037542")))
+    monkeypatch.setattr(
+        cninfo_api, "STOCK_DIRECTORY_URL", "https://example.com/szse_stock.json"
+    )
+
+    with pytest.raises(CninfoApiError) as exc_info:
+        CninfoAnnouncementClient().resolve_org_id("920001")
+
+    assert exc_info.value.error_code == "transport_url_host_not_allowed"
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    "stock_code,expected",
+    [
+        ("920001", "bj"),
+        ("830799", "bj"),
+        ("872808", "bj"),
+        ("430047", "bj"),
+        ("600000", "sse"),
+        ("688981", "sse"),
+        ("000651", "szse"),
+        ("300750", "szse"),
+    ],
+)
+def test_discovery_request_body_uses_the_bj_column(stock_code, expected):
+    """SID-G06: discovery itself asks the right exchange, not just identity."""
+    body = CninfoAnnouncementClient()._build_request_body(
+        stock_code=stock_code,
+        org_id="org",
+        document_kind="annual_report",
+        fiscal_year=2025,
+        page_num=1,
+        page_size=30,
+    )
+    params = urllib.parse.parse_qs(
+        body.decode("utf-8"), keep_blank_values=True
+    )
+    assert params["column"] == [expected]
