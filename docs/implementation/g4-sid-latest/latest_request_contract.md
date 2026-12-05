@@ -13,14 +13,14 @@ sends are unchanged; the four fields marked **new** are optional and tolerated.
 | `entity` | string | yes | trimmed, non-empty |
 | `market` | string | no | ignored by this provider (always `CN`) |
 | `security_id` | string | yes | trimmed, non-empty — 6-digit A-share code |
-| `document_kind` | string | yes | `annual_report` \| `semi_annual_report` \| `quarterly_report` |
+| `document_kind` | string | yes | any published kind; `annual_report` \| `semi_annual_report` \| `quarterly_report` are the periodic ones, non-periodic kinds (e.g. `prospectus`) are no longer rejected under `latest_as_of` (SID-G08) |
 | `mode` | string \| null | **new** | `null`/absent ⇒ `exact`; `exact` \| `latest_as_of`; any other value is a hard error (never silently downgraded) |
 | `fiscal_year` | int \| null | cond. | required and must be a real `int` (not `bool`) when `mode` is `exact`; may be `null` under `latest_as_of`, where it is only a *hint* and is never used as a filter |
-| `as_of_date` | string | **new** | `YYYY-MM-DD`; required for `latest_as_of`; compact `YYYYMMDD` and slashed forms are rejected |
+| `as_of_date` | string | **new** | a real calendar date; required for `latest_as_of`; the compact `YYYYMMDD` form is normalized to `YYYY-MM-DD` (SID-G08), slashed forms are still rejected |
 | `fiscal_period` | string | **new** | explicit hint, upper-cased; `FY`/`H1`/`Q1`/`Q3`; filters candidates by equality |
 | `form_type` | string | **new** | explicit hint, lower-cased; `annual_report`/`interim_report`/`quarterly_report`; filters candidates by equality |
 | `org_id` | string | no | provider-local; company-wiki never sends it. When present the adapter skips `StockDownloader.mapping` (so no org-id lookup and no browser construction) |
-| `acquisition_budget` | object | cond. | the four existing fields only: `schema_version="1.0"`, `max_response_bytes`, `timeout_seconds`, `max_cost_usd` (decimal **string**). Absent ⇒ unbudgeted legacy call |
+| `acquisition_budget` | object | cond. | must contain at least `schema_version="1.0"`, `max_response_bytes`, `timeout_seconds`, `max_cost_usd` (decimal **string**); unknown extension keys are tolerated (SID-G08). Absent ⇒ unbudgeted legacy call |
 
 Validation runs **before** `_build_adapter(...)`, so a malformed request never
 constructs the provider, its browser, or a socket.
@@ -106,3 +106,9 @@ Unchanged: `fetch --staging-dir <dir>` takes the selected candidate plus
 `StagedDownloadReceipt` with real `content_sha256`, `byte_size` and
 `%PDF-` magic validation.  Discovery never downloads a PDF and never writes
 into company-wiki paths.
+
+Since SID-G01 the digest, the byte count and the magic prefix are measured in
+the single streaming pass that writes the staged file: the download owner
+(`CninfoHttpTransport`) returns a `FetchedPdf(path, byte_size, sha256)` and the
+adapter no longer re-opens or re-hashes the delivered file.  The wire contract
+above is unchanged — only who measures is.
