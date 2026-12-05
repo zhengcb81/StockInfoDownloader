@@ -18,6 +18,14 @@ class AcquisitionBudgetExceeded(RuntimeError):
     """The provider reached a response-byte or wall-clock limit."""
 
 
+# Required 1.0 fields.  Extended payloads stay readable: a caller may add keys
+# (a future minor field, a caller-local label) and this reader forwards them
+# nowhere instead of refusing the whole request (SID-G08, tolerant reader).
+_REQUIRED_PAYLOAD_FIELDS = frozenset(
+    {"schema_version", "max_response_bytes", "timeout_seconds", "max_cost_usd"}
+)
+
+
 def _cost(value: Any) -> Decimal:
     if not isinstance(value, str):
         raise ValueError("max_cost_usd must be decimal text")
@@ -64,13 +72,8 @@ class ProviderAcquisitionBudget:
 
     @classmethod
     def from_payload(cls, payload: Any) -> ProviderAcquisitionBudget:
-        if not isinstance(payload, dict) or set(payload) != {
-            "schema_version",
-            "max_response_bytes",
-            "timeout_seconds",
-            "max_cost_usd",
-        }:
-            raise ValueError("acquisition_budget must have the exact 1.0 fields")
+        if not isinstance(payload, dict) or not _REQUIRED_PAYLOAD_FIELDS <= set(payload):
+            raise ValueError("acquisition_budget must have the required 1.0 fields")
         if payload.get("schema_version") != "1.0":
             raise ValueError("acquisition_budget schema_version must be 1.0")
         return cls(

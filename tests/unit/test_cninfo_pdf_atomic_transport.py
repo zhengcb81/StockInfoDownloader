@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import hashlib
 import socket
 import sys
 import threading
@@ -19,11 +20,11 @@ _PDF = b"%PDF-" + b"x" * 495
 
 
 @contextmanager
-def _pdf_server(body: bytes, declared: int | None):
+def _pdf_server(body: bytes, declared: int | None, content_type: str = "application/pdf"):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200)
-            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Type", content_type)
             if declared is not None:
                 self.send_header("Content-Length", str(declared))
             self.send_header("Connection", "close")
@@ -82,11 +83,106 @@ def test_complete_pdf_replaces_existing_file(tmp_path, budgeted, declared):
     with _pdf_server(_PDF, declared) as url:
         output = CninfoAnnouncementClient().fetch_pdf(url, tmp_path, budget=budget)
 
-    assert output == initial
-    assert output.read_bytes() == _PDF
-    assert list(tmp_path.iterdir()) == [output]
+    assert output.path == initial
+    assert output.path.read_bytes() == _PDF
+    # SID-G01: the delivered identity is measured while streaming, not later.
+    assert output.byte_size == len(_PDF)
+    assert output.sha256 == hashlib.sha256(_PDF).hexdigest()
+    assert list(tmp_path.iterdir()) == [output.path]
     if budget is not None:
         assert budget.response_bytes_used == len(_PDF)
+
+
+def test_download_streams_hash_and_magic_in_one_pass(tmp_path, monkeypatch):
+    """SID-G01: one streaming pass owns byte size, SHA-256 and the PDF magic."""
+    import src.stockinfo_dl.adapters.cninfo_http as cninfo_http
+
+    digest_calls: list[bytes] = []
+    real_sha256 = hashlib.sha256
+
+    def counting_sha256(*args, **kwargs):
+        digest_calls.append(b"*")
+        return real_sha256(*args, **kwargs)
+
+    monkeypatch.setattr(cninfo_http.hashlib, "sha256", counting_sha256)
+
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def spy_open(self, *args, **kwargs):
+        opened.append(Path(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy_open)
+
+    with _pdf_server(_PDF, len(_PDF)) as url:
+        fetched = CninfoAnnouncementClient().fetch_pdf(url, tmp_path)
+        opened_during_download = list(opened)
+
+    assert len(digest_calls) == 1, "exactly one streaming SHA-256 pass"
+    assert fetched.sha256 == real_sha256(_PDF).hexdigest()
+    assert fetched.byte_size == len(_PDF)
+    assert fetched.path not in opened_during_download, "no re-open of the staged file"
+
+
+def _candidate(transport_url: str):
+    from src.stockinfo_dl.domain.disclosure_contract import DisclosureCandidate
+
+    return DisclosureCandidate(
+        candidate_id="cninfo:1001",
+        provider="cninfo",
+        provider_document_id="1001",
+        identity_method="announcement_id",
+        market="CN",
+        entity="600000",
+        title="示例公司2024年年度报告",
+        source_url="https://www.cninfo.com.cn/new/disclosure/detail?announcementId=1001",
+        document_kind="annual_report",
+        form_type="annual_report",
+        filing_date="2025-03-25",
+        fiscal_year=2024,
+        fiscal_period="FY",
+        language="zh-CN",
+        amended=False,
+        transport_url=transport_url,
+    )
+
+
+def test_adapter_fetch_reuses_transport_facts_without_reopening(tmp_path, monkeypatch):
+    """SID-G01: the adapter must not re-open the file it just staged."""
+    from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
+
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def spy_open(self, *args, **kwargs):
+        opened.append(Path(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy_open)
+
+    staging = tmp_path / "staging"
+    with _pdf_server(_PDF, len(_PDF)) as url:
+        receipt = StockInfoCompanyWikiAdapter().fetch(_candidate(url), staging)
+        opened_during_fetch = list(opened)
+
+    staged = Path(receipt.staged_path)
+    assert staged not in opened_during_fetch, "adapter re-read the staged bytes"
+    assert receipt.byte_size == len(_PDF)
+    assert receipt.content_sha256 == hashlib.sha256(_PDF).hexdigest()
+    assert staged.read_bytes() == _PDF
+
+
+def test_waf_html_disguised_as_pdf_is_still_rejected(tmp_path):
+    """KEEP SID-G12: the challenge page must not pass as a PDF."""
+    html = b"<!DOCTYPE html><html><body>challenge</body></html>" + b"x" * 512
+    with _pdf_server(html, len(html)) as url:
+        with pytest.raises(CninfoApiError) as exc_info:
+            CninfoAnnouncementClient().fetch_pdf(url, tmp_path)
+
+    assert exc_info.value.error_code == "pdf_magic_invalid"
+    assert not exc_info.value.retryable
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_replace_failure_preserves_existing_pdf(tmp_path, monkeypatch):

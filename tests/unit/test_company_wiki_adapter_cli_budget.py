@@ -285,3 +285,73 @@ def test_cli_budgeted_real_pdf_path_reports_receipt_bytes(monkeypatch, tmp_path:
     response = json.loads(stdout)
     assert response["receipt"]["byte_size"] == len(body)
     assert response["acquisition_usage"]["response_bytes"] == len(body)
+
+
+# ---------------------------------------------------------------------------
+# SID-G08: the budget payload is a tolerant reader (required subset, not exact)
+# ---------------------------------------------------------------------------
+
+
+def test_budget_payload_tolerates_extension_keys():
+    from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
+
+    budget = ProviderAcquisitionBudget.from_payload(
+        {
+            "schema_version": "1.0",
+            "max_response_bytes": 4096,
+            "timeout_seconds": 5.0,
+            "max_cost_usd": "0",
+            # Keys this build does not know must not reject the request.
+            "caller_label": "cwp-extension",
+            "future_field": {"nested": True},
+        }
+    )
+
+    assert budget.remaining_response_bytes == 4096
+    assert budget.usage()["schema_version"] == "1.0"
+
+
+def test_budget_payload_still_requires_the_1_0_fields():
+    from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
+
+    for missing in ("schema_version", "max_response_bytes", "timeout_seconds", "max_cost_usd"):
+        payload = {
+            "schema_version": "1.0",
+            "max_response_bytes": 4096,
+            "timeout_seconds": 5.0,
+            "max_cost_usd": "0",
+            "caller_label": "extended",
+        }
+        payload.pop(missing)
+        with pytest.raises(ValueError, match="acquisition_budget"):
+            ProviderAcquisitionBudget.from_payload(payload)
+
+
+def test_cli_accepts_an_extended_budget_payload(monkeypatch):
+    from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
+
+    seen = {}
+
+    def discover(budget):
+        seen["remaining"] = budget.remaining_response_bytes
+        return ()
+
+    code, stdout, stderr = _invoke(
+        monkeypatch,
+        cli,
+        _payload(
+            {
+                "schema_version": "1.0",
+                "max_response_bytes": 100,
+                "timeout_seconds": 5.0,
+                "max_cost_usd": "0",
+                "caller_label": "cwp-extension",
+            }
+        ),
+        adapter=_Adapter(discover),
+    )
+
+    assert code == 0
+    assert stderr == ""
+    assert seen["remaining"] == 100
+    assert json.loads(stdout)["acquisition_usage"]["schema_version"] == "1.0"

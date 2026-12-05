@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from dataclasses import dataclass
+import hashlib
 from http.client import IncompleteRead
 import json
 from pathlib import Path
@@ -21,6 +23,31 @@ from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquis
 ANNOUNCEMENT_API_ENDPOINT = C.BASE_URL + "/new/hisAnnouncement/query"
 TRANSPORT_HOSTS = frozenset({"static.cninfo.com.cn", "www.cninfo.com.cn"})
 _READ_CHUNK_BYTES = 64 * 1024
+_PDF_MAGIC = b"%PDF-"
+
+
+@dataclass(frozen=True)
+class FetchedPdf:
+    """One delivered PDF with the integrity facts measured while streaming it.
+
+    ``byte_size`` / ``sha256`` and the ``%PDF-`` magic check are computed in the
+    same pass that copies the response body to staging, so the transport is the
+    single owner of "these are the bytes" and downstream callers never re-open
+    the staged file to re-read or re-hash it (SID-G01).
+    """
+
+    path: Path
+    byte_size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class _StreamIntegrity:
+    """Facts accumulated during one streaming copy."""
+
+    byte_size: int
+    sha256: str
+    prefix: bytes
 
 
 class CninfoHttpTransport:
@@ -39,7 +66,7 @@ class CninfoHttpTransport:
         *,
         expected_filename: str | None = None,
         budget: ProviderAcquisitionBudget | None = None,
-    ) -> Path:
+    ) -> FetchedPdf:
         host = urlparse(transport_url).hostname
         if host not in TRANSPORT_HOSTS:
             raise CninfoApiError(
@@ -89,7 +116,7 @@ class CninfoHttpTransport:
                         "wb", dir=native_path(allocated), prefix=".sid-", suffix=".part", delete=False
                     ) as stream:
                         part_path = Path(stream.name)
-                        body_size = self._copy_response(response, stream, budget)
+                        integrity = self._copy_response(response, stream, budget)
             except urllib.error.HTTPError as exc:
                 checkpoint("pdf-transport", "headers_received", sent="sent", http_status=exc.code)
                 raise CninfoApiError(
@@ -125,16 +152,16 @@ class CninfoHttpTransport:
                     retryable=True,
                     http_status=status,
                 )
-            if body_size <= C.MIN_FILE_SIZE:
+            if integrity.byte_size <= C.MIN_FILE_SIZE:
                 raise CninfoApiError(
-                    f"content too small: {body_size} bytes <= MIN_FILE_SIZE={C.MIN_FILE_SIZE}",
+                    f"content too small: {integrity.byte_size} bytes <= MIN_FILE_SIZE={C.MIN_FILE_SIZE}",
                     error_code="content_too_small",
                     retryable=False,
                     http_status=status,
                 )
-            with part_path.open("rb") as stream:
-                prefix = stream.read(5)
-            if prefix != b"%PDF-":
+            # Magic is verified on the bytes already streamed to staging: no
+            # second open of the delivered file is needed (SID-G01/SID-G12).
+            if integrity.prefix != _PDF_MAGIC:
                 raise CninfoApiError(
                     "content failed PDF magic validation (expecting %PDF- prefix)",
                     error_code="pdf_magic_invalid",
@@ -143,11 +170,117 @@ class CninfoHttpTransport:
                 )
             replace_file(part_path, final_path)
             checkpoint("pdf-transport", "confirmed", sent="sent", files_confirmed=1)
-            return final_path
+            return FetchedPdf(
+                path=final_path,
+                byte_size=integrity.byte_size,
+                sha256=integrity.sha256,
+            )
         finally:
             if part_path is not None:
                 with suppress(OSError):
                     part_path.unlink(missing_ok=True)
+
+    def get_json(
+        self, url: str, *, budget: ProviderAcquisitionBudget | None = None
+    ) -> dict:
+        """GET one allowlisted JSON document through the same owned transport.
+
+        Used for the official stock directory, which is the only CNINFO source
+        that names a Beijing security's ``orgId`` (the full-text announcement
+        query cannot, SID-G06).  The host allowlist, the response deadline and
+        the byte budget are the same ones the announcement and PDF paths use.
+        """
+        host = urlparse(url).hostname
+        if host not in TRANSPORT_HOSTS:
+            raise CninfoApiError(
+                f"public_json_url host not allowed: {host!r}",
+                error_code="transport_url_host_not_allowed",
+                retryable=False,
+            )
+        request = urllib.request.Request(
+            url,
+            method="GET",
+            headers={
+                "User-Agent": self._user_agent,
+                "Accept": "application/json, text/plain, */*",
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                "Referer": "https://www.cninfo.com.cn/",
+            },
+        )
+        try:
+            if budget is not None:
+                budget.ensure_open()
+                if budget.remaining_response_bytes <= 0:
+                    raise AcquisitionBudgetExceeded(
+                        "acquisition response-byte budget exhausted"
+                    )
+            timeout = (
+                self._timeout
+                if budget is None
+                else min(self._timeout, budget.remaining_seconds)
+            )
+            checkpoint("public-json", "dispatching", sent="unknown")
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = response.status
+                content_type = response.headers.get("Content-Type", "")
+                checkpoint("public-json", "headers_received", sent="sent", http_status=status)
+                body = (
+                    response.read()
+                    if budget is None
+                    else self._read_bounded_response(response, budget)
+                )
+        except urllib.error.HTTPError as exc:
+            checkpoint("public-json", "headers_received", sent="sent", http_status=exc.code)
+            raise CninfoApiError(
+                f"public JSON HTTP {exc.code}: {exc.reason}",
+                error_code="upstream_unavailable",
+                retryable=True,
+                http_status=exc.code,
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise CninfoApiError(
+                f"public JSON network: {exc.reason}",
+                error_code="upstream_unavailable",
+                retryable=True,
+            ) from exc
+        except TimeoutError as exc:
+            raise CninfoApiError(
+                f"public JSON timeout: {exc}",
+                error_code="upstream_timeout",
+                retryable=True,
+            ) from exc
+        if status != 200:
+            raise CninfoApiError(
+                f"public JSON HTTP {status}",
+                error_code="upstream_unavailable",
+                retryable=True,
+                http_status=status,
+            )
+        if "text/html" in (content_type or "").lower():
+            raise CninfoApiError(
+                "public JSON endpoint returned HTML (likely challenge page)",
+                error_code="upstream_unavailable",
+                retryable=True,
+                http_status=status,
+            )
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise CninfoApiError(
+                "public JSON endpoint returned an invalid JSON response",
+                error_code="schema_drift",
+                retryable=False,
+                http_status=status,
+            ) from exc
+        if not isinstance(payload, dict):
+            raise CninfoApiError(
+                f"public JSON root must be a JSON object, got {type(payload).__name__}",
+                error_code="schema_drift",
+                retryable=False,
+                http_status=status,
+            )
+        checkpoint("public-json", "observed", sent="sent")
+        return payload
 
     def post_json(
         self,
@@ -287,12 +420,20 @@ class CninfoHttpTransport:
         response: Any,
         destination: Any,
         budget: ProviderAcquisitionBudget | None,
-    ) -> int:
+    ) -> _StreamIntegrity:
+        """Stream one response body once, measuring it as it is written.
+
+        The SHA-256 digest and the leading bytes are accumulated from the same
+        chunks that reach ``destination``, so the byte identity and the PDF
+        magic check cost no extra file read (SID-G01).
+        """
         declared = cls._declared_length(response)
         if budget is not None and declared is not None and declared > budget.remaining_response_bytes:
             raise AcquisitionBudgetExceeded(
                 "declared response size exceeds remaining response-byte budget"
             )
+        digest = hashlib.sha256()
+        prefix = b""
         total = 0
         while declared is None or total < declared:
             requested = _READ_CHUNK_BYTES
@@ -325,6 +466,9 @@ class CninfoHttpTransport:
                     )
                 budget.consume_response_bytes(len(chunk))
             destination.write(chunk)
+            digest.update(chunk)
+            if len(prefix) < len(_PDF_MAGIC):
+                prefix += chunk[: len(_PDF_MAGIC) - len(prefix)]
             total += len(chunk)
         if declared is not None and total != declared:
             raise CninfoApiError(
@@ -332,7 +476,9 @@ class CninfoHttpTransport:
                 error_code="upstream_unavailable",
                 retryable=True,
             )
-        return total
+        return _StreamIntegrity(
+            byte_size=total, sha256=digest.hexdigest(), prefix=prefix
+        )
 
     @classmethod
     def _read_bounded_response(

@@ -172,6 +172,52 @@ def _adapter(client) -> Any:
     return StockInfoCompanyWikiAdapter(_StubDownloader(), cninfo_client=client)
 
 
+def _row(
+    *,
+    announcement_id: str,
+    title: str,
+    ms: int,
+    sec_code: str = SEC,
+    org_id: str = ORG,
+    adjunct_url: str | None = None,
+) -> dict:
+    """One raw CNINFO announcement row, as the API returns it."""
+    if adjunct_url is None:
+        filing_date = _dt.datetime.fromtimestamp(
+            ms / 1000.0, tz=_dt.timezone(_dt.timedelta(hours=8))
+        ).date().isoformat()
+        adjunct_url = f"finalpage/{filing_date}/{announcement_id}.PDF"
+    return {
+        "announcementId": announcement_id,
+        "announcementTime": ms,
+        "announcementTitle": title,
+        "secCode": sec_code,
+        "secName": NAME,
+        "orgId": org_id,
+        "adjunctType": "PDF",
+        "adjunctUrl": adjunct_url,
+    }
+
+
+def _rows_client(monkeypatch, rows: list[dict], **page_kwargs) -> CninfoAnnouncementClient:
+    """Real announcement client over one inline page.
+
+    The metadata filters are owned by ``CninfoAnnouncementClient`` alone
+    (SID-G01), so record-level expectations belong to its seam, not to the
+    adapter's.
+    """
+    page = {
+        "totalRecordNum": len(rows),
+        "announcements": rows,
+        "totalpages": 1,
+        "hasMore": False,
+    }
+    page.update(page_kwargs)
+    transport = _PageTransport(pages={"1": page})
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+    return CninfoAnnouncementClient()
+
+
 def _request(**overrides):
     from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 
@@ -308,15 +354,24 @@ def test_latest_requires_as_of_date():
         _request(as_of_date=None)
 
 
+def test_latest_normalizes_compact_as_of_date():
+    """SID-G08: ``YYYYMMDD`` names the same day and is normalized, not refused."""
+    assert _request(as_of_date="20260601").as_of_date == "2026-06-01"
+    assert _request(as_of_date=" 2026-06-01 ").as_of_date == "2026-06-01"
+
+
 def test_latest_rejects_non_iso_as_of_date():
-    for bad in ("2026/06/01", "20260601", "not-a-date", ""):
+    for bad in ("2026/06/01", "not-a-date", "", "20261332"):
         with pytest.raises(ValueError, match="as_of_date"):
             _request(as_of_date=bad)
 
 
-def test_latest_rejects_unsupported_document_kind():
-    with pytest.raises(ValueError, match="document_kind"):
-        _request(document_kind="earnings_transcript")
+def test_latest_accepts_non_periodic_document_kind():
+    """SID-G08: the kind whitelist is gone; any published kind may use latest."""
+    request = _request(document_kind="prospectus", as_of_date="20260430")
+    assert request.document_kind == "prospectus"
+    assert request.mode == "latest_as_of"
+    assert request.as_of_date == "2026-04-30"
 
 
 def test_latest_accepts_supported_document_kinds():
@@ -525,24 +580,25 @@ def test_request_body_for_exact_still_matches_captured_params():
 
 
 # ---------------------------------------------------------------------------
-# 3. metadata filtering (adapter seam)
+# 3. metadata filtering (single owner: the announcement client — SID-G01)
 # ---------------------------------------------------------------------------
 
 
-def test_latest_drops_announcement_published_after_cutoff():
-    client = _FakeClient(
-        records=[
-            _announce(
+def test_latest_drops_announcement_published_after_cutoff(monkeypatch):
+    client = _rows_client(
+        monkeypatch,
+        [
+            _row(
                 announcement_id="900001001",
                 title="示例公司2024年年度报告",
                 ms=1742472000000,
             ),
-            _announce(
+            _row(
                 announcement_id="900001002",
                 title="示例公司2025年年度报告",
                 ms=1774440000000,
             ),
-        ]
+        ],
     )
     candidates = _adapter(client).discover(_request(as_of_date="2026-02-01"))
     assert [c.provider_document_id for c in candidates] == ["900001001"]
@@ -605,25 +661,26 @@ def test_latest_keeps_both_visible_semi_annual_reports():
     assert {c.document_kind for c in candidates} == {"semi_annual_report"}
 
 
-def test_latest_quarterly_keeps_visible_q3_and_q1_without_fabricating_q2():
-    client = _FakeClient(
-        records=[
-            _announce(
+def test_latest_quarterly_keeps_visible_q3_and_q1_without_fabricating_q2(monkeypatch):
+    client = _rows_client(
+        monkeypatch,
+        [
+            _row(
                 announcement_id="900003001",
                 title="示例公司2025年第三季度报告",
                 ms=1761825600000,
             ),
-            _announce(
+            _row(
                 announcement_id="900003002",
                 title="示例公司2026年第一季度报告",
                 ms=1777118400000,
             ),
-            _announce(
+            _row(
                 announcement_id="900003003",
                 title="示例公司2026年第三季度报告",
                 ms=1793188800000,
             ),
-        ]
+        ],
     )
     candidates = _adapter(client).discover(
         _request(document_kind="quarterly_report", as_of_date="2026-06-01")
@@ -635,20 +692,21 @@ def test_latest_quarterly_keeps_visible_q3_and_q1_without_fabricating_q2():
     assert "Q2" not in {c.fiscal_period for c in candidates}
 
 
-def test_latest_honours_explicit_period_hint():
-    client = _FakeClient(
-        records=[
-            _announce(
+def test_latest_honours_explicit_period_hint(monkeypatch):
+    client = _rows_client(
+        monkeypatch,
+        [
+            _row(
                 announcement_id="900003001",
                 title="示例公司2025年第三季度报告",
                 ms=1761825600000,
             ),
-            _announce(
+            _row(
                 announcement_id="900003002",
                 title="示例公司2026年第一季度报告",
                 ms=1777118400000,
             ),
-        ]
+        ],
     )
     candidates = _adapter(client).discover(
         _request(
@@ -660,16 +718,17 @@ def test_latest_honours_explicit_period_hint():
     assert [c.fiscal_period for c in candidates] == ["Q1"]
 
 
-def test_latest_drops_mismatched_security():
-    client = _FakeClient(
-        records=[
-            _announce(
+def test_latest_drops_mismatched_security(monkeypatch):
+    client = _rows_client(
+        monkeypatch,
+        [
+            _row(
                 announcement_id="900009001",
                 title="示例公司2024年年度报告",
                 ms=1742472000000,
                 sec_code="000001",
             )
-        ]
+        ],
     )
     # SID-G04: a fully read window with no surviving candidate is a normal
     # confirmed-empty answer, not an error.
@@ -680,24 +739,26 @@ def test_latest_drops_mismatched_security():
     assert coverage.covered_raw == 1
 
 
-def test_latest_drops_record_without_transport_target():
-    client = _FakeClient(
-        records=[
-            _announce(
+def test_latest_drops_record_without_transport_target(monkeypatch):
+    client = _rows_client(
+        monkeypatch,
+        [
+            _row(
                 announcement_id="900009002",
                 title="示例公司2024年年度报告",
                 ms=1742472000000,
                 adjunct_url="",
             )
-        ]
+        ],
     )
     candidates = _adapter(client).discover(_request())
     assert candidates == ()
 
 
-def test_latest_drops_empty_title_record():
-    client = _FakeClient(
-        records=[_announce(announcement_id="900009003", title="   ", ms=1742472000000)]
+def test_latest_drops_empty_title_record(monkeypatch):
+    client = _rows_client(
+        monkeypatch,
+        [_row(announcement_id="900009003", title="   ", ms=1742472000000)],
     )
     candidates = _adapter(client).discover(_request())
     assert candidates == ()
@@ -755,18 +816,18 @@ def test_identical_duplicate_announcement_id_is_deduplicated():
     assert [c.provider_document_id for c in candidates] == ["900001001"]
 
 
-def test_latest_cutoff_uses_china_filing_date_at_day_boundary():
-    kept = _announce(
+def test_latest_cutoff_uses_china_filing_date_at_day_boundary(monkeypatch):
+    kept = _row(
         announcement_id="900009010",
         title="示例公司2024年年度报告",
         ms=1780329599000,  # China 2026-06-01T23:59:59+08:00
     )
-    dropped = _announce(
+    dropped = _row(
         announcement_id="900009011",
         title="示例公司2024年年度报告（补充）",
         ms=1780329600000,  # China 2026-06-02T00:00:00+08:00
     )
-    client = _FakeClient(records=[kept, dropped])
+    client = _rows_client(monkeypatch, [kept, dropped])
     candidates = _adapter(client).discover(_request(as_of_date="2026-06-01"))
     assert [c.provider_document_id for c in candidates] == ["900009010"]
 
@@ -785,15 +846,16 @@ def test_announcement_time_uses_china_disclosure_date():
     assert parsed.filing_date == "2026-06-01"
 
 
-def test_exact_mode_keeps_year_filter_and_returns_empty_list_for_other_year():
-    client = _FakeClient(
-        records=[
-            _announce(
+def test_exact_mode_keeps_year_filter_and_returns_empty_list_for_other_year(monkeypatch):
+    client = _rows_client(
+        monkeypatch,
+        [
+            _row(
                 announcement_id="900001001",
                 title="示例公司2024年年度报告",
                 ms=1742472000000,
             )
-        ]
+        ],
     )
     from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest
 

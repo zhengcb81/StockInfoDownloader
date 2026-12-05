@@ -183,7 +183,8 @@ def test_bounded_pdf_success_writes_and_accounts_incrementally(monkeypatch, tmp_
         budget=budget,
     )
 
-    assert final_path.read_bytes() == body
+    assert final_path.path.read_bytes() == body
+    assert final_path.byte_size == len(body)
     assert budget.response_bytes_used == len(body)
     assert not (staging / "report.pdf.part").exists()
     assert all(0 < size <= len(body) + 10 for size in response.read_sizes)

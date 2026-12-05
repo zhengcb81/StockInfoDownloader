@@ -225,12 +225,21 @@ def _announcement(row):
 def test_real_adapter_keeps_only_the_verified_row_and_does_not_accuse_rejects(mode):
     """The exact/latest discovery path filters unproven rows and observes them."""
     from src.stockinfo_dl.adapters.company_wiki_adapter import AdapterDiscoveryRequest, StockInfoCompanyWikiAdapter
+    from src.stockinfo_dl.domain.cninfo_records import parse_announcement
 
-    rows = [_announcement(row) for row in _fixture()["announcements"]]
+    raw_rows = _fixture()["announcements"]
 
     class _Api:
         def discover_announcements(self, **kwargs):
-            return list(rows), MagicMock()
+            # The announcement owner drops the unproven rows (missing secCode /
+            # different stock) before they reach the adapter; SID-G01 removed
+            # the adapter's duplicate security filter.
+            kept = [
+                row
+                for row in raw_rows
+                if parse_announcement(row, stock_code=kwargs["stock_code"]) is not None
+            ]
+            return [_announcement(row) for row in kept], MagicMock()
 
     adapter = StockInfoCompanyWikiAdapter(None, cninfo_client=_Api())
     request_kwargs = dict(
@@ -249,6 +258,7 @@ def test_real_adapter_keeps_only_the_verified_row_and_does_not_accuse_rejects(mo
 
     assert [c.provider_document_id for c in candidates] == ["1222881496"]
     assert candidates[0].security_id == "002594"
+    rows = [_announcement(row) for row in raw_rows]
     verdicts = [fb.classify_raw_record({"secCode": r.sec_code}, "002594") for r in rows]
     assert [v["actual"] for v in verdicts] == [
         "verified",

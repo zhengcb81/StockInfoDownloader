@@ -63,11 +63,16 @@ class TestOrgIdApiResolution:
         assert result == KNOWN_PAIRS["688981"]
 
     def test_resolve_bse(self):
-        """北交所 — 872808 曙光数创, API 通常无法搜索到"""
+        """北交所 — 872808 曙光数创, migrated to 920808 by CNINFO (SID-G06)."""
+        from src.stockinfo_dl.adapters.cninfo_api import CninfoApiError
+
         client = CninfoAnnouncementClient()
-        result = client.resolve_org_id("872808")
-        # BSE stocks are not indexed by this API; expect None
-        assert result is None
+        # The pre-migration code is not published any more; the provider says so
+        # with the current code instead of answering "unresolved".
+        with pytest.raises(CninfoApiError) as exc_info:
+            client.resolve_org_id("872808")
+        assert exc_info.value.error_code == "stock_code_migrated"
+        assert "920808" in str(exc_info.value)
 
     def test_invalid_code_returns_none(self):
         """无效代码应返回 None"""
