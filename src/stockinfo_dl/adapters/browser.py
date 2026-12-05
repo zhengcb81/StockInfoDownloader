@@ -2,25 +2,32 @@
 
 from __future__ import annotations
 
-import os
 import random
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-
-try:
-    from playwright.sync_api import (
-        sync_playwright, Browser, Page, BrowserContext, TimeoutError as PlaywrightTimeoutError,
-    )
-except ImportError:
-    sync_playwright = None  # type: ignore
-    PlaywrightTimeoutError = TimeoutError
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from .browser_file_transfer import download_file
 from .browser_pagination import get_current_page_info, turn_page
 from ..domain import constants as C
 from ..domain.exceptions import BrowserError
 from ..observability.logger import log
+
+# Playwright is an optional runtime dependency; keep its import last so the
+# fallback binding cannot push later imports below module-level statements.
+PlaywrightTimeoutError: type[Exception]
+try:
+    from playwright.sync_api import (
+        sync_playwright, Browser, Page, BrowserContext,
+    )
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+except ImportError:
+    sync_playwright = None  # type: ignore[assignment]
+    PlaywrightTimeoutError = TimeoutError
+
+WaitUntil = Literal["commit", "domcontentloaded", "load", "networkidle"]
+WaitState = Literal["attached", "detached", "hidden", "visible"]
+
 
 class PlaywrightBrowser:
     """Thin wrapper around Playwright for the download workflow."""
@@ -40,7 +47,7 @@ class PlaywrightBrowser:
         self.download_dir = download_dir or C.DEFAULT_SAVE_DIR
         self.config = config or {}
 
-        self._pw = None
+        self._pw: Any = None
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self._page: Optional[Page] = None
@@ -167,7 +174,7 @@ class PlaywrightBrowser:
 
     # ── Navigation ────────────────────────────────────────────────────
 
-    def navigate(self, url: str, wait_until: str = "domcontentloaded") -> bool:
+    def navigate(self, url: str, wait_until: WaitUntil = "domcontentloaded") -> bool:
         """Navigate to a URL."""
         try:
             self.page.goto(
@@ -275,7 +282,7 @@ class PlaywrightBrowser:
                 try:
                     timeout_ms = max(1, int(C.SPA_TAB_SWITCH_WAIT * 1000))
                     self.page.wait_for_function(
-                        wait_for_active_script, args, timeout=timeout_ms
+                        wait_for_active_script, arg=args, timeout=timeout_ms
                     )
                 except PlaywrightTimeoutError:
                     # Re-read below: selection may have completed at the edge
@@ -392,7 +399,7 @@ class PlaywrightBrowser:
         selector: str,
         timeout: int = 10,
         by: str = "css",
-        state: str = "visible",
+        state: WaitState = "visible",
     ) -> bool:
         """Wait for an element to appear."""
         try:

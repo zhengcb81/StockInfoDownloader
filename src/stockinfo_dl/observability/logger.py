@@ -8,17 +8,25 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import sys
-from typing import Any, Mapping
+from typing import Any, Mapping, NoReturn
 
 from ..feedback.feedback_files import exclusive_file, native_path
 
 _DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 _DEFAULT_BACKUP_COUNT = 5
+# The configured logger is the real package root; the legacy name stays as a
+# forwarding alias so existing consumers keep capturing the same records.
+_ROOT_LOGGER = "stockinfo_dl"
+_LEGACY_LOGGER = "stock_downloader"
 _QUOTED = r"""(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')"""
 _VALUE = r'''[^\s,;&"'<>]+'''
-# Whitespace-leading lines remain part of a folded credential value.
-# The first unindented line belongs to the surrounding diagnostic.
-_FOLDED_CONTINUATIONS = r"(?:[ \t]*\r?\n[ \t]+[^\r\n]*)*"
+# A credential that was folded by a line-oriented writer still owns its
+# whitespace-indented continuations; the first unindented line belongs to the
+# surrounding diagnostic. Both physical newlines and repr/JSON-escaped newlines
+# are folded so wrapped headers cannot leak through a quoted message.
+_FOLD = r"(?:[ \t]*\r?\n[ \t]+|(?:\\r\\n|\\n|\r\n)[ \t]+)"
+_SEP = rf"(?:\s+(?={_QUOTED})|[ \t]+|{_FOLD})"
+_FOLDED_CONTINUATIONS = rf"(?:{_FOLD}[^\r\n]*)*"
 _TOKEN = rf"(?:{_QUOTED}|{_VALUE}){_FOLDED_CONTINUATIONS}"
 _CREDENTIAL = re.compile(
     r"(?i)((?<![a-z0-9_-])(?:[a-z0-9_-]{1,64}[-_])?"
@@ -27,20 +35,37 @@ _CREDENTIAL = re.compile(
     rf"(?:(?:bearer|basic|token)\s+)?{_TOKEN}"
 )
 _COOKIE = re.compile(rf"""(?i)(\b(?:set-cookie|cookie)\b["']?[ \t]*:[ \t]*)(?:{_QUOTED}|[^\r\n]+)""")
-_AUTH_SCHEME = re.compile(rf"(?i)(\b(?:bearer|basic)\s+){_TOKEN}")
-_KEY_PREFIX = re.compile(r"(?i)(?<![a-z0-9_])(?:sk-|tvly-|ghp_|AIza)[a-z0-9_-]{8,}")
-_URL_QUERY = re.compile(r'''(?i)(https?://[^\s?#"'<>]+)\?[^\s"'<>]+''')
-_URL_AUTHORITY = re.compile(r'''(?i)(https?://)[^\s/@?"'<>]+@''')
+# Explicit auth headers always carry a credential, whatever scheme follows.
+_AUTH_HEADER = re.compile(
+    rf"(?i)((?<![a-z0-9_-])(?:proxy-)?authorization[\"']?[ \t]*:[ \t]*)"
+    rf"(?:{_FOLD})?(?:(?:bearer|basic|token){_SEP})?{_TOKEN}"
+)
+# A scheme outside a header needs a credential-shaped value: at least twelve
+# characters including a digit or symbol, so prose such as "Basic earnings"
+# stays untouched while every synthetic/base64 token is still removed.
+_SCHEME_VALUE = r"(?=[A-Za-z0-9._~+/=-]*[\d._~+/=-])[A-Za-z0-9._~+/=-]{12,}"
+_AUTH_SCHEME = re.compile(rf"(?i)(\b(?:bearer|basic){_SEP})(?:{_SCHEME_VALUE}|{_QUOTED}){_FOLDED_CONTINUATIONS}")
+# GitHub tokens exist for five principal families; one prefix is not enough.
+_KEY_PREFIX = re.compile(r"(?i)(?<![a-z0-9_])(?:sk-|tvly-|gh[pousr]_|AIza)[a-z0-9_-]{8,}")
+# Only credential-bearing query keys are replaced; a benign URL keeps its
+# parameters (B02), unlike the previous whole-query replacement.
+_URL_QUERY = re.compile(
+    r"(?i)([?&](?:api[_-]?key|apikey|access[_-]?token|token|password|secret"
+    r"|client[_-]?secret|signature|credential|auth)=)[^&\s\"'<>]+"
+)
+# Userinfo is credential material on every URI scheme, not just HTTP(S).
+_URL_AUTHORITY = re.compile(r'''(?i)([a-z][a-z0-9+.-]*://)[^\s/@?"'<>]+@''')
 
 
 def redact(text: str) -> str:
     """Remove credential material from diagnostic and human/wire explanations."""
     text = _COOKIE.sub(r"\g<1><redacted>", text)
+    text = _AUTH_HEADER.sub(r"\g<1><redacted>", text)
     text = _CREDENTIAL.sub(r"\g<1><redacted>", text)
     text = _AUTH_SCHEME.sub(r"\g<1><redacted>", text)
     text = _KEY_PREFIX.sub("<redacted>", text)
     text = _URL_AUTHORITY.sub(r"\g<1><redacted>@", text)
-    return _URL_QUERY.sub(r"\g<1>?<redacted>", text)
+    return _URL_QUERY.sub(r"\g<1><redacted>", text)
 
 
 class _SafeFormatter(logging.Formatter):
@@ -161,7 +186,9 @@ class _FileHandler(logging.FileHandler):
             try:
                 print(f"warning: SID log write unavailable ({error_type})", file=sys.stderr)
             except (OSError, ValueError):
-                pass
+                # stderr is unwritable too: stop retrying the warning channel so a
+                # broken sink cannot turn into a warning storm on every record.
+                self.warn_on_error = False
 
 
 def diagnostic_file_failed() -> bool:
@@ -174,8 +201,25 @@ def _remove_handler(logger: logging.Logger, handler: logging.Handler) -> None:
     handler.close()
 
 
+def _legacy_alias(primary: logging.Logger) -> logging.Logger:
+    """Return the legacy logger name as a handler-sharing alias of the package root.
+
+    Existing consumers still call ``logging.getLogger("stock_downloader")``. It
+    keeps no sinks of its own: the handler list object is shared with the real
+    package-root logger, so every reconcile (including the machine-mode swap)
+    applies once and records are never emitted twice.
+    """
+    alias = logging.getLogger(_LEGACY_LOGGER)
+    if alias is not primary:
+        if alias.handlers is not primary.handlers:
+            alias.handlers = primary.handlers
+        alias.setLevel(primary.level)
+        alias.propagate = primary.propagate
+    return alias
+
+
 def setup_logger(
-    name: str = "stock_downloader",
+    name: str = _ROOT_LOGGER,
     level: str = "INFO",
     log_file: str = "",
     console: bool = True,
@@ -227,6 +271,8 @@ def setup_logger(
         if file_handler not in logger.handlers:
             logger.addHandler(file_handler)
         file_handler.warn_on_error = console
+    if name == _ROOT_LOGGER:
+        _legacy_alias(logger)
     return logger
 
 
@@ -244,7 +290,9 @@ def setup_config_logging(
     )
 
 
-log = logging.getLogger("stock_downloader")
+log = logging.getLogger(_ROOT_LOGGER)
+# The legacy consumer name shares this handler list, so one swap covers both.
+_legacy_alias(log)
 
 
 @contextmanager
@@ -270,33 +318,43 @@ def legacy_cleanup_console():
 @contextmanager
 def machine_logging():
     """Use local sinks only during one JSON CLI invocation."""
-    previous_handlers, level, propagate = log.handlers, log.level, log.propagate
-    log.handlers = [logging.NullHandler()]
-    log.propagate = False
-    # Embedded callers can intentionally attach a diagnostic console. Keep
-    # that route on stderr without touching their original stream or copying
-    # the downloader's automatic console handler into the machine command.
-    if sys.stderr is not None:
-        for handler in previous_handlers:
-            if isinstance(handler, logging.StreamHandler) and not isinstance(
-                handler, (logging.FileHandler, _ConsoleHandler),
-            ):
-                console = logging.StreamHandler(sys.stderr)
-                console.setLevel(handler.level)
-                console.setFormatter(_SafeFormatter("%(message)s"))
-                log.addHandler(console)
+    previous_handlers = list(log.handlers)
+    level, propagate = log.level, log.propagate
+    # Mutate the shared handler list in place: rebinding it would detach the
+    # legacy alias and silently send machine output through stale sinks.
+    log.handlers[:] = [logging.NullHandler()]
     try:
+        log.propagate = False
+        # Embedded callers can intentionally attach a diagnostic console. Keep
+        # that route on stderr without touching their original stream or copying
+        # the downloader's automatic console handler into the machine command.
+        # Only a handler actually streaming to the process stdio is re-routed:
+        # an inspecting collector (its own StringIO buffer) must not turn into a
+        # second stderr sink for every machine-mode record.
+        if sys.stderr is not None:
+            for handler in previous_handlers:
+                stream = getattr(handler, "stream", None)
+                if (
+                    isinstance(handler, logging.StreamHandler)
+                    and not isinstance(handler, (logging.FileHandler, _ConsoleHandler))
+                    and (stream is sys.stdout or stream is sys.stderr)
+                ):
+                    console = logging.StreamHandler(sys.stderr)
+                    console.setLevel(handler.level)
+                    console.setFormatter(_SafeFormatter("%(message)s"))
+                    log.addHandler(console)
         yield
     finally:
         for handler in list(log.handlers):
             _remove_handler(log, handler)
-        log.handlers = previous_handlers
+        log.handlers[:] = previous_handlers
         log.setLevel(level)
         log.propagate = propagate
 
 
 class DiagnosticArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
+        # argparse.error never returns; it exits after printing usage.
         super().error(redact(message))
 
 

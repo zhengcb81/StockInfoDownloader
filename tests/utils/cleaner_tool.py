@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
-from src.stockinfo_dl.observability.logger import log
 
 
 class CleanerTool:

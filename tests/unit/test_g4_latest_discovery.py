@@ -861,7 +861,6 @@ def test_latest_cutoff_uses_china_filing_date_at_day_boundary(monkeypatch):
 
 
 def test_announcement_time_uses_china_disclosure_date():
-    client = CninfoAnnouncementClient()
     raw = {
         "announcementId": "900009012",
         "announcementTime": 1780273800000,  # 2026-06-01T00:30:00Z

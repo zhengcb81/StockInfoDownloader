@@ -1,14 +1,32 @@
 """Local file operations shared by SID's download and feedback paths."""
 
 from contextlib import contextmanager, suppress
+import importlib
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import sleep
+from typing import Any
 
 
 _REPLACE_DELAYS = (0.02, 0.04, 0.08)
 _WINDOWS_RETRYABLE_ERRORS = {5, 32}  # access denied, sharing violation
+
+
+def _acquire(platform_lock: Any, stream: Any) -> None:
+    """Take the byte-0 exclusive lock of the current platform's lock module."""
+    if os.name == "nt":
+        platform_lock.locking(stream.fileno(), platform_lock.LK_LOCK, 1)
+    else:
+        platform_lock.flock(stream.fileno(), platform_lock.LOCK_EX)
+
+
+def _release(platform_lock: Any, stream: Any) -> None:
+    """Release the byte-0 lock taken by :func:`_acquire`."""
+    if os.name == "nt":
+        platform_lock.locking(stream.fileno(), platform_lock.LK_UNLCK, 1)
+    else:
+        platform_lock.flock(stream.fileno(), platform_lock.LOCK_UN)
 
 
 def native_path(path: Path, *, descendants: bool = False) -> Path:
@@ -72,19 +90,12 @@ def exclusive_file(path: Path):
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("a+b") as stream:
         stream.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        # The locking module only exists on its own platform, so resolve it by
+        # name: the type checker then sees the same code on Windows and POSIX.
+        platform_lock: Any = importlib.import_module("msvcrt" if os.name == "nt" else "fcntl")
+        _acquire(platform_lock, stream)
         try:
             yield
         finally:
             stream.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            _release(platform_lock, stream)

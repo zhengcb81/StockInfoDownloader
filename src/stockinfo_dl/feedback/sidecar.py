@@ -97,10 +97,9 @@ class ActionObservation:
         self.actual = actual
         self.finished = True
 
-    def __exit__(self, exc_type, exc, tb) -> bool:
+    def __exit__(self, exc_type, exc, tb) -> None:
         if not self.finished:
             self.finish("unknown", disposition="unknown")
-        return False
 
 
 class FeedbackSink:

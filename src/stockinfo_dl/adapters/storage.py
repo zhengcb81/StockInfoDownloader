@@ -1,7 +1,7 @@
 """Simple JSON file storage."""
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, cast
 
 from ..domain.exceptions import MappingError
 from ..observability.logger import log

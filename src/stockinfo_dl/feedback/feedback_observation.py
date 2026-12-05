@@ -10,7 +10,6 @@ from .observation_contract import CHECK_ORDINARY_TASK
 from .observation_contract import CHECK_RAW_CANDIDATE_FILTER
 from .observation_contract import CHECK_RUN_SETTLEMENT
 from .observation_contract import CHECK_STAGED_FETCH
-from .observation_contract import DETAILS_ALLOWED_KEYS
 from .observation_contract import DISPOSITIONS
 from .observation_contract import ENV_ATTEMPT_ID
 from .observation_contract import ENV_OUT
@@ -35,7 +34,6 @@ from .observation_contract import make_observation
 from .observation_contract import needs_refetch
 from .observation_contract import observation_identity
 from .observation_contract import request_step_id
-from .observation_contract import require_word
 from .observation_contract import utc_now
 from .sidecar import ActionObservation
 from .sidecar import FeedbackSink

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .observation_contract import ENV_RUN_ID, ENV_ATTEMPT_ID, is_safe_ref
+from .observation_contract import ENV_RUN_ID, ENV_ATTEMPT_ID
 import uuid
 
 from ..feedback.feedback_candidate_capture import IDENTITY

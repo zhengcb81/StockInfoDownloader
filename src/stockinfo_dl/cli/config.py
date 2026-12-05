@@ -1,7 +1,7 @@
 """Configuration loader — reads JSON config with sensible defaults."""
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from ..domain import constants as C
 from ..domain.exceptions import ConfigError

@@ -7,13 +7,11 @@
 基于用户设计思路: 用 max_pages 测试翻页功能
 """
 
-import json
-import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 

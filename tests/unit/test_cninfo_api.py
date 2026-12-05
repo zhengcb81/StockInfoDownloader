@@ -80,9 +80,6 @@ def test_build_request_body_matches_capture_params_bit_for_bit():
 
 
 def test_parse_announcement_record_preserves_fy2024_full_identity():
-    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
-
-    client = CninfoAnnouncementClient()
     raw = _load_real_payload()["announcements"][1]  # FY2024 full
     parsed = parse_announcement(raw, stock_code="002594")
 
@@ -117,10 +114,8 @@ def test_filter_announcements_returns_all_fy2024_records_summary_filter_at_adapt
     """API client returns every record matching fiscal_year+document_kind (via
     ``_report_metadata``). Summary exclusion is the adapter's safety layer, NOT
     the API client's responsibility, so both full + summary are returned."""
-    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     from src.stockinfo_dl.domain.transport_states import LoadState
 
-    client = CninfoAnnouncementClient()
     payload = _load_real_payload()
     records, state = filter_announcements(
         payload, stock_code="002594", document_kind="annual_report", fiscal_year=2024
@@ -136,10 +131,8 @@ def test_filter_announcements_returns_all_fy2024_records_summary_filter_at_adapt
 
 
 def test_filter_announcements_synthetic_total_zero_returns_confirmed_empty():
-    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     from src.stockinfo_dl.domain.transport_states import LoadState
 
-    client = CninfoAnnouncementClient()
     payload = _load_synthetic_payload()
     records, state = filter_announcements(
         payload, stock_code="002594", document_kind="annual_report", fiscal_year=2024
@@ -152,10 +145,8 @@ def test_filter_announcements_keeps_full_amended_and_summary_at_api_level():
     """Adapter chooses among 1+ full after summary exclusion. API client returns
     all matching records (full + amended + summary); summary exclusion later at
     adapter is what makes ``legitimate multiple full`` valid (1 full + 1 amended)."""
-    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     from src.stockinfo_dl.domain.transport_states import LoadState
 
-    client = CninfoAnnouncementClient()
     payload = _load_real_payload()
     amended = dict(payload["announcements"][1])
     amended["announcementId"] = "1222882000"
@@ -501,9 +492,6 @@ def test_fetch_pdf_small_file_removes_part_and_raises(tmp_path, monkeypatch):
 
 
 def test_candidate_construction_exposes_detail_url_as_source_url():
-    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
-
-    client = CninfoAnnouncementClient()
     raw = _load_real_payload()["announcements"][1]
     parsed = parse_announcement(raw, stock_code="002594")
     assert parsed is not None
@@ -540,7 +528,6 @@ def test_official_periodic_request_uses_its_own_categories(kind, expected):
 
 
 def test_official_china_disclosure_date_uses_exchange_timezone():
-    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     raw = dict(_load_real_payload()["announcements"][1])
     raw.update(announcementId="1225482884", secCode="688012",
                announcementTitle="2026年半年度报告",
@@ -554,7 +541,6 @@ def test_official_china_disclosure_date_uses_exchange_timezone():
 
 
 def test_latest_cannot_include_tomorrow_china_report_via_utc_date():
-    from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
     raw = dict(_load_real_payload()["announcements"][1])
     raw.update(announcementId="1225482884", secCode="688012",
                announcementTitle="2026年半年度报告",

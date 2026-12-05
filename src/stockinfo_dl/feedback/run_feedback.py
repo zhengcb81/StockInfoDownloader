@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from ..feedback.feedback_candidate_capture import digest
-from ..feedback.feedback_observation import ENV_ATTEMPT_ID
-from ..feedback.feedback_observation import ENV_RUN_ID
-from ..feedback.feedback_observation import is_safe_ref
 from ..feedback.feedback_observation import request_step_id
 from ..observability.logger import log
 from .journal import finish_receipt
@@ -20,8 +17,6 @@ from .layout import state_root
 from .publisher import Publisher
 from typing import Any
 from typing import Mapping
-import os
-import uuid
 
 
 def task_step_id(task_key: Mapping[str, Any]) -> str:

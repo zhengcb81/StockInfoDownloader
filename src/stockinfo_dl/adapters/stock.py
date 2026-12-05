@@ -56,7 +56,7 @@ def _get_from_tencent(stock_code: str) -> Optional[str]:
 def _get_from_cninfo(stock_code: str) -> Optional[str]:
     """Fetch stock name from cninfo API."""
     try:
-        url = f"https://www.cninfo.com.cn/new/data/szse_stock.json"
+        url = "https://www.cninfo.com.cn/new/data/szse_stock.json"
         resp = requests.get(url, timeout=10)
         resp.raise_for_status()
         data = resp.json()

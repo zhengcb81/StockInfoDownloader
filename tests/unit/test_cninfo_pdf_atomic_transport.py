@@ -9,11 +9,11 @@ import urllib.request
 
 import pytest
 
-pytestmark = pytest.mark.regression
-
 from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
 from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient, CninfoApiError
 from src.stockinfo_dl.feedback import feedback_files
+
+pytestmark = pytest.mark.regression
 
 
 _PDF = b"%PDF-" + b"x" * 495

@@ -5,16 +5,19 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-try:
-    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-except ImportError:
-    PlaywrightTimeoutError = TimeoutError
-
 from ..domain import constants as C
 from ..domain.exceptions import BrowserDownloadError
 from ..feedback.feedback_files import native_path, replace_file
 from ..observability.logger import log
 from ..observability.runtime_steps import checkpoint, exception_types
+
+# Playwright is an optional runtime dependency; keep its import last so the
+# fallback binding cannot push later imports below module-level statements.
+PlaywrightTimeoutError: type[Exception]
+try:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+except ImportError:
+    PlaywrightTimeoutError = TimeoutError
 
 
 def _save_download(download: Any, target: Path) -> None:

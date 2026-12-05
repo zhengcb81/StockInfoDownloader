@@ -7,8 +7,8 @@ to a caller-allocated staging directory.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
+from dataclasses import asdict as asdict  # re-exported for the legacy module surface
 import hashlib
 from pathlib import Path
 import re
@@ -17,8 +17,8 @@ from urllib.parse import parse_qs, urlparse
 
 from ..domain.report_metadata import report_metadata
 from ..domain.disclosure_contract import (
-    ADAPTER_NAME, ADAPTER_VERSION, AdapterDiscoveryRequest, AdapterError, DisclosureCandidate, MODE_EXACT,
-    MODE_LATEST_AS_OF, StagedDownloadReceipt,
+    ADAPTER_NAME, ADAPTER_VERSION, AdapterDiscoveryRequest, AdapterError, DisclosureCandidate,
+    MODE_EXACT as MODE_EXACT, MODE_LATEST_AS_OF, StagedDownloadReceipt,
 )
 from .cninfo_api import LATEST_WINDOW_YEARS, CninfoAnnouncementClient
 from .cninfo_identity import OrgIdIdentityResolver
@@ -87,10 +87,10 @@ def _filing_date(source_url: str) -> str | None:
     except ValueError:
         pass
     try:
-        parsed = date.fromisoformat(normalized)
+        parsed_date = date.fromisoformat(normalized)
     except ValueError:
         return None
-    return parsed.isoformat()
+    return parsed_date.isoformat()
 
 
 # company-wiki 专用 filing request 的默认排除词：仅当调用方未传

@@ -44,6 +44,7 @@ RUNTIME_FILES = (
     "stockinfo_dl/feedback/run_feedback.py",
     "stockinfo_dl/feedback/sidecar.py",
     "stockinfo_dl/observability/__init__.py",
+    "stockinfo_dl/observability/entrypoint.py",
     "stockinfo_dl/observability/logger.py",
     "stockinfo_dl/observability/runtime_steps.py",
     "stockinfo_dl/ports/__init__.py",

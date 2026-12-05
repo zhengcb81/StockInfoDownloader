@@ -1,11 +1,10 @@
 """Unit tests for config module."""
 import json
-import tempfile
 from pathlib import Path
 
 import pytest
 
-from src.stockinfo_dl.cli.config import load_companies, load_config, default_config
+from src.stockinfo_dl.cli.config import load_companies, load_config
 from src.stockinfo_dl.domain.exceptions import ConfigError
 
 

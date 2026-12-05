@@ -3,7 +3,6 @@
 Supports local JSON lookup + automatic web crawling when local data is missing.
 """
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..observability.logger import log
@@ -80,13 +79,13 @@ class MappingManager:
         # 2. Crawl from web
         should_crawl = auto_crawl if auto_crawl is not None else self._auto_fetch
         if should_crawl:
-            name = self._crawl_stock_name(code)
-            if name:
+            crawled = self._crawl_stock_name(code)
+            if crawled:
                 # Update existing mapping if present
                 if code in self._mappings:
-                    self._mappings[code].stock_name = name
+                    self._mappings[code].stock_name = crawled
                     self._save()
-                return name
+                return crawled
 
         return None
 
@@ -230,5 +229,7 @@ class MappingManager:
         try:
             return get_stock_name(stock_code)
         except Exception as e:
-            log.debug(f"Failed to crawl stock name for {stock_code}: {e}")
+            # Keep the websocket-parser / HTTP stack behind the message: only the
+            # message is safe, the traceback goes to the local diagnostic sink.
+            log.debug("Failed to crawl stock name for %s: %s", stock_code, e, exc_info=True)
             return None

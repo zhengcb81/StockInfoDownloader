@@ -76,6 +76,10 @@ def repaired_candidate(capture: dict[str, Any]) -> dict[str, Any] | None:
         return None
     native_id = capture.get("native_security_id")
     native_document = capture.get("native_document_id")
+    # Both native identifiers must be usable strings before any public link is
+    # checked; a non-string is refused exactly like a malformed reference.
+    if not isinstance(native_id, str) or not isinstance(native_document, str):
+        return None
     if (
         cninfo_announcement_ref(native_id) is None
         or native_id != capture.get("requested_security_id")

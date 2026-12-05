@@ -657,7 +657,8 @@ class TestEntryReadFailures:
 def test_explicit_out_reports_no_tasks(tmp_path):
     _work(tmp_path)
     out = tmp_path / "out.jsonl"
-    config = _write_config(tmp_path / "work")
+    # The config file is the fixture this case runs against, not a local value.
+    assert _write_config(tmp_path / "work").is_file()
     proc, calls = _launch(
         tmp_path, ["--config", "config.json"],
         RESEARCH_FEEDBACK_OUT=str(out),

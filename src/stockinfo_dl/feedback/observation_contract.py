@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from typing import Iterable
 from typing import Mapping
+from typing import TypeGuard
 import hashlib
 import json
 import re
@@ -212,7 +213,7 @@ def filter_details(details: Mapping[str, Any]) -> dict[str, Any]:
 _REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,119}$")
 
 
-def is_safe_ref(value: Any) -> bool:
+def is_safe_ref(value: Any) -> TypeGuard[str]:
     """True when ``value`` is an opaque, credential/path/command-free token."""
     if not isinstance(value, str) or not _REF_PATTERN.fullmatch(value):
         return False

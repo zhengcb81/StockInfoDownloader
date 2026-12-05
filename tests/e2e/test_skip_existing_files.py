@@ -12,9 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -22,7 +20,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from src.stockinfo_dl.adapters.downloader import StockDownloader as UnifiedDownloader
-from src.stockinfo_dl.domain.models import DownloadRequest
 
 
 class TestSkipExistingFilesBehavior:
