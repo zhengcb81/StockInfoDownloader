@@ -6,41 +6,20 @@ from copy import copy
 import logging
 import os
 from pathlib import Path, PureWindowsPath
-import re
 import sys
-from typing import Any, Mapping
+import threading
+from typing import Any, Mapping, NoReturn
 
 from ..feedback.feedback_files import exclusive_file, native_path
+from .durable_log import configured_log_dirs, emit as emit_durable_event
+from .redaction import redact
 
 _DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 _DEFAULT_BACKUP_COUNT = 5
-_QUOTED = r"""(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')"""
-_VALUE = r'''[^\s,;&"'<>]+'''
-# Whitespace-leading lines remain part of a folded credential value.
-# The first unindented line belongs to the surrounding diagnostic.
-_FOLDED_CONTINUATIONS = r"(?:[ \t]*\r?\n[ \t]+[^\r\n]*)*"
-_TOKEN = rf"(?:{_QUOTED}|{_VALUE}){_FOLDED_CONTINUATIONS}"
-_CREDENTIAL = re.compile(
-    r"(?i)((?<![a-z0-9_-])(?:[a-z0-9_-]{1,64}[-_])?"
-    r"(?:authorization|api[-_]?key|secret|token|password|credential|signature)"
-    r"\b[\"']?[ \t]*[:=]\s*)"
-    rf"(?:(?:bearer|basic|token)\s+)?{_TOKEN}"
-)
-_COOKIE = re.compile(rf"""(?i)(\b(?:set-cookie|cookie)\b["']?[ \t]*:[ \t]*)(?:{_QUOTED}|[^\r\n]+)""")
-_AUTH_SCHEME = re.compile(rf"(?i)(\b(?:bearer|basic)\s+){_TOKEN}")
-_KEY_PREFIX = re.compile(r"(?i)(?<![a-z0-9_])(?:sk-|tvly-|ghp_|AIza)[a-z0-9_-]{8,}")
-_URL_QUERY = re.compile(r'''(?i)(https?://[^\s?#"'<>]+)\?[^\s"'<>]+''')
-_URL_AUTHORITY = re.compile(r'''(?i)(https?://)[^\s/@?"'<>]+@''')
-
-
-def redact(text: str) -> str:
-    """Remove credential material from diagnostic and human/wire explanations."""
-    text = _COOKIE.sub(r"\g<1><redacted>", text)
-    text = _CREDENTIAL.sub(r"\g<1><redacted>", text)
-    text = _AUTH_SCHEME.sub(r"\g<1><redacted>", text)
-    text = _KEY_PREFIX.sub("<redacted>", text)
-    text = _URL_AUTHORITY.sub(r"\g<1><redacted>@", text)
-    return _URL_QUERY.sub(r"\g<1>?<redacted>", text)
+# The configured logger is the real package root; the legacy name stays as a
+# forwarding alias so existing consumers keep capturing the same records.
+_ROOT_LOGGER = "stockinfo_dl"
+_LEGACY_LOGGER = "stock_downloader"
 
 
 class _SafeFormatter(logging.Formatter):
@@ -161,7 +140,9 @@ class _FileHandler(logging.FileHandler):
             try:
                 print(f"warning: SID log write unavailable ({error_type})", file=sys.stderr)
             except (OSError, ValueError):
-                pass
+                # stderr is unwritable too: stop retrying the warning channel so a
+                # broken sink cannot turn into a warning storm on every record.
+                self.warn_on_error = False
 
 
 def diagnostic_file_failed() -> bool:
@@ -174,8 +155,44 @@ def _remove_handler(logger: logging.Logger, handler: logging.Handler) -> None:
     handler.close()
 
 
+def _legacy_alias(primary: logging.Logger) -> logging.Logger:
+    """Return the legacy logger name as a handler-sharing alias of the package root.
+
+    Existing consumers still call ``logging.getLogger("stock_downloader")``. It
+    keeps no sinks of its own: the handler list object is shared with the real
+    package-root logger, so every reconcile (including the machine-mode swap)
+    applies once and records are never emitted twice.
+    """
+    alias = logging.getLogger(_LEGACY_LOGGER)
+    if alias is not primary:
+        if alias.handlers is not primary.handlers:
+            alias.handlers = primary.handlers
+        alias.setLevel(primary.level)
+        alias.propagate = primary.propagate
+    return alias
+
+
+def _ancestor_has_stderr_handler(logger: logging.Logger) -> bool:
+    """Return True if an ancestor logger already writes directly to sys.stderr."""
+    if sys.stderr is None:
+        return False
+    parent = logger.parent
+    while isinstance(parent, logging.Logger):
+        for handler in parent.handlers:
+            if (
+                isinstance(handler, logging.StreamHandler)
+                and not isinstance(handler, logging.FileHandler)
+                and getattr(handler, "stream", None) is sys.stderr
+            ):
+                return True
+        if not parent.propagate:
+            break
+        parent = parent.parent
+    return False
+
+
 def setup_logger(
-    name: str = "stock_downloader",
+    name: str = _ROOT_LOGGER,
     level: str = "INFO",
     log_file: str = "",
     console: bool = True,
@@ -187,7 +204,9 @@ def setup_logger(
     logger = logging.getLogger(name)
     numeric_level = getattr(logging, str(level).upper(), logging.INFO)
     logger.setLevel(numeric_level if isinstance(numeric_level, int) else logging.INFO)
-    logger.propagate = console
+    # Guard against duplicating console output into an ancestor stderr handler
+    # while keeping propagation intact for non-stderr collectors (e.g. caplog).
+    logger.propagate = console and not _ancestor_has_stderr_handler(logger)
     log_format = "[%(asctime)s] %(levelname)s %(name)s: %(message)s"
     timestamp_format = "%Y-%m-%d %H:%M:%S"
     target = native_path(Path(log_file).absolute()) if log_file else None
@@ -227,6 +246,8 @@ def setup_logger(
         if file_handler not in logger.handlers:
             logger.addHandler(file_handler)
         file_handler.warn_on_error = console
+    if name == _ROOT_LOGGER:
+        _legacy_alias(logger)
     return logger
 
 
@@ -244,7 +265,9 @@ def setup_config_logging(
     )
 
 
-log = logging.getLogger("stock_downloader")
+log = logging.getLogger(_ROOT_LOGGER)
+# The legacy consumer name shares this handler list, so one swap covers both.
+_legacy_alias(log)
 
 
 @contextmanager
@@ -267,36 +290,59 @@ def legacy_cleanup_console():
         _remove_handler(log, handler)
 
 
+_machine_state = threading.local()
+
+
+def _in_machine_mode() -> bool:
+    return bool(getattr(_machine_state, "depth", 0) > 0)
+
+
 @contextmanager
 def machine_logging():
     """Use local sinks only during one JSON CLI invocation."""
-    previous_handlers, level, propagate = log.handlers, log.level, log.propagate
-    log.handlers = [logging.NullHandler()]
-    log.propagate = False
-    # Embedded callers can intentionally attach a diagnostic console. Keep
-    # that route on stderr without touching their original stream or copying
-    # the downloader's automatic console handler into the machine command.
-    if sys.stderr is not None:
-        for handler in previous_handlers:
-            if isinstance(handler, logging.StreamHandler) and not isinstance(
-                handler, (logging.FileHandler, _ConsoleHandler),
-            ):
-                console = logging.StreamHandler(sys.stderr)
-                console.setLevel(handler.level)
-                console.setFormatter(_SafeFormatter("%(message)s"))
-                log.addHandler(console)
+    alias = _legacy_alias(log)
+    previous_handlers = list(log.handlers)
+    level, propagate = log.level, log.propagate
+    alias_propagate = alias.propagate
+    # Mutate the shared handler list in place: rebinding it would detach the
+    # legacy alias and silently send machine output through stale sinks.
+    log.handlers[:] = [logging.NullHandler()]
+    _machine_state.depth = getattr(_machine_state, "depth", 0) + 1
     try:
+        log.propagate = False
+        alias.propagate = False
+        # Embedded callers can intentionally attach a diagnostic console. Keep
+        # that route on stderr without touching their original stream or copying
+        # the downloader's automatic console handler into the machine command.
+        # Only a handler actually streaming to the process stdio is re-routed:
+        # an inspecting collector (its own StringIO buffer) must not turn into a
+        # second stderr sink for every machine-mode record.
+        if sys.stderr is not None:
+            for handler in previous_handlers:
+                stream = getattr(handler, "stream", None)
+                if (
+                    isinstance(handler, logging.StreamHandler)
+                    and not isinstance(handler, (logging.FileHandler, _ConsoleHandler))
+                    and (stream is sys.stdout or stream is sys.stderr)
+                ):
+                    console = logging.StreamHandler(sys.stderr)
+                    console.setLevel(handler.level)
+                    console.setFormatter(_SafeFormatter("%(message)s"))
+                    log.addHandler(console)
         yield
     finally:
+        _machine_state.depth = max(0, getattr(_machine_state, "depth", 1) - 1)
         for handler in list(log.handlers):
             _remove_handler(log, handler)
-        log.handlers = previous_handlers
+        log.handlers[:] = previous_handlers
         log.setLevel(level)
         log.propagate = propagate
+        alias.propagate = alias_propagate
 
 
 class DiagnosticArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
+        # argparse.error never returns; it exits after printing usage.
         super().error(redact(message))
 
 
@@ -310,26 +356,98 @@ def configure_diagnostic_log(target: Path, *, console: bool, identity: str) -> b
     return True
 
 
+class EntryOutcome:
+    """Mutable exit record passed into ``entry_logging`` by return-code CLIs."""
+
+    def __init__(self) -> None:
+        self.exit_code: int = 0
+        self.stage: str = "execution"
+        self.outcome: str | None = None
+
+    def record(
+        self, exit_code: int, *, stage: str = "execution", outcome: str | None = None,
+    ) -> int:
+        self.exit_code = exit_code
+        self.stage = stage
+        self.outcome = outcome
+        return exit_code
+
+
+def _emit_entry_event(stage: str, *, allow_stderr: bool = True, **fields: Any) -> bool:
+    """Record one structured event when a durable channel is configured.
+
+    With no configured channel the durable writer is a no-op, so an entry that
+    does not opt in keeps its current behaviour byte for byte.
+    """
+    written = emit_durable_event(
+        {"event": "entry", "stage": stage, **fields},
+        allow_stderr=allow_stderr,
+    )
+    if not written and configured_log_dirs()[0] is not None:
+        log.warning(
+            "durable_event_unavailable stage=%s entry=%s",
+            stage,
+            fields.get("entry", "unknown"),
+        )
+    return written
+
+
 @contextmanager
 def entry_logging(
     entry: str, identity: tuple[str, str], version: str, root: Path, *,
     console: bool, notice_on_parser_failure: bool = True,
+    outcome: EntryOutcome | None = None,
 ):
     run_id, attempt_id = identity
     label = f"entry={entry} run_id={run_id} attempt_id={attempt_id} code_version={version}"
     setup_logger(console=console)
     available = configure_diagnostic_log(root / "logs" / f"{entry}.log", console=console, identity=label)
     log.info("entry_started stage=arguments")
+    # Emit any start/unavailable warning BEFORE yielding so machine-mode CLIs
+    # never emit warning chatter after their terminal JSON line on stderr.
+    _emit_entry_event("arguments", entry=entry, outcome="started", code_version=version, allow_stderr=True)
+    post_yield_stderr = console and not _in_machine_mode()
     try:
         yield available, label
     except SystemExit as exc:
         if exc.code == 2:
             log.warning("entry_refused stage=arguments exit_code=2", exc_info=True)
+            _emit_entry_event(
+                "arguments", entry=entry, outcome="refused", exit_code=2,
+                code_version=version, allow_stderr=post_yield_stderr,
+            )
             if notice_on_parser_failure and (not available or diagnostic_file_failed()):
                 diagnostic_notice(identity)
-        elif exc.code == 0:
+        elif exc.code in (0, None):
             log.info("entry_finished stage=arguments exit_code=0")
+            _emit_entry_event(
+                "arguments", entry=entry, outcome="finished", exit_code=0,
+                code_version=version, allow_stderr=post_yield_stderr,
+            )
+        else:
+            code = exc.code if isinstance(exc.code, int) else 1
+            _emit_entry_event(
+                "execution", entry=entry, outcome="failed", exit_code=code,
+                code_version=version, allow_stderr=post_yield_stderr,
+            )
         raise
+    except BaseException as exc:
+        _emit_entry_event(
+            "execution", entry=entry, outcome="failed", error_type=type(exc).__name__,
+            code_version=version, allow_stderr=post_yield_stderr,
+        )
+        raise
+    else:
+        exit_code = outcome.exit_code if outcome is not None else 0
+        stage = outcome.stage if outcome is not None else "execution"
+        resolved = (
+            (outcome.outcome if outcome is not None else None)
+            or ("finished" if exit_code == 0 else "refused" if exit_code == 2 else "failed")
+        )
+        _emit_entry_event(
+            stage, entry=entry, outcome=resolved, exit_code=exit_code,
+            code_version=version, allow_stderr=post_yield_stderr,
+        )
 
 
 def diagnostic_notice(identity: tuple[str, str]) -> None:

@@ -496,7 +496,12 @@ def test_expired_deadline_makes_no_http_request_at_all(owned_root, loopback):
             acquisition_budget={
                 "schema_version": "1.0",
                 "max_response_bytes": 4096,
-                "timeout_seconds": 0.001,
+                # A one-microsecond deadline is already past by the time the
+                # first request is considered, so "no request at all" is a
+                # deterministic property instead of a race with dispatch time.
+                # (1 ms used to be enough, and failed intermittently on both
+                # platforms whenever pre-dispatch work finished inside it.)
+                "timeout_seconds": 0.000001,
                 "max_cost_usd": "0",
             }
         ),

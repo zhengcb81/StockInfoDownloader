@@ -1165,7 +1165,7 @@ def test_two_native_logger_instances_keep_both_failures(tmp_path):
 
 def test_native_fsync_refusal_cleans_all_three_writers(tmp_path, monkeypatch):
     from src.stockinfo_dl.feedback import download_failure_journal as downloader
-    from src.stockinfo_dl.feedback import feedback_publish, journal
+    from src.stockinfo_dl.feedback import journal
 
     def refuse(_):
         raise OSError("fixture fsync refusal")

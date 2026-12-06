@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
-from typing import Iterable
+from typing import Any, Iterable
 
 from ..feedback.feedback_action_contract import ACTIONS, is_action_id, parse_action_request, unique_members
 from ..feedback.feedback_action_ledger import ActionLedger, ActionLedgerError, ActionLedgerTransaction, ActionReceipt
 from ..feedback.feedback_candidate_capture import CAPTURE, CAPTURE_DIR, CAPTURE_REF, IDENTITY, canonical_bytes, digest, repaired_candidate
 from ..feedback.feedback_files import native_path
 from ..feedback.feedback_publish import establish_identity, state_root
-from ..observability.logger import DiagnosticArgumentParser, diagnostic_file_failed, diagnostic_notice, entry_logging, log, machine_logging
+from ..observability.logger import DiagnosticArgumentParser, EntryOutcome, diagnostic_file_failed, diagnostic_notice, entry_logging, log, machine_logging
+from ..observability.entrypoint import bootstrap
 from ..observability.runtime_steps import implementation_version
 from ..feedback.feedback_observation import CHECK_CANDIDATE_IDENTITY, CHECK_ORDINARY_TASK, CHECK_RUN_SETTLEMENT, CHECK_STAGED_FETCH, ISSUE_VERIFIED_ID_MISSING, OWNER, SCHEMA_VERSION
 
@@ -142,6 +143,8 @@ class OwnerRuntime:
 
     def _triage(self, body: dict) -> dict:
         row = body.get("observation")
+        if not isinstance(row, dict):
+            return {"decision": "needs_evidence"}
         occurrence = _occurrence(row)
         if occurrence is None or occurrence != body.get("occurrence_id"):
             return {"decision": "needs_evidence"}
@@ -149,7 +152,7 @@ class OwnerRuntime:
         if original is None:
             return {"decision": "needs_evidence"}
         if row.get("disposition") == "expected":
-            result = {"decision": "expected"}
+            result: dict[str, Any] = {"decision": "expected"}
             if row.get("refusal_code"):
                 result["gate_review"] = {
                     "decision": "retain",
@@ -206,6 +209,8 @@ class OwnerRuntime:
 
     def _replay(self, transaction: ActionLedgerTransaction, body: dict) -> dict | None:
         row = body.get("observation")
+        if not isinstance(row, dict):
+            return None
         occurrence = _occurrence(row)
         issue, version = body.get("issue_ref"), body.get("fixed_version")
         if (
@@ -271,6 +276,8 @@ class OwnerRuntime:
 
     def _reconcile(self, body: dict) -> dict:
         row = body.get("observation")
+        if not isinstance(row, dict):
+            return {"state": "unknown"}
         occurrence = _occurrence(row)
         if occurrence is None or occurrence != body.get("occurrence_id"):
             return {"state": "unknown"}
@@ -321,6 +328,9 @@ class OwnerRuntime:
                     raise ValueError("conflicting action request")
                 return {"result": prior.result}
             publication = None
+            # Repair and replay can decline with ``None``; triage and report
+            # always answer, so the union is declared once here.
+            result: dict | None
             if action == "triage":
                 result = self._triage(body)
             elif action == "repair":
@@ -351,10 +361,12 @@ class OwnerRuntime:
 
 
 def main(argv=None) -> int:
+    bootstrap()
     identity = establish_identity()
+    outcome = EntryOutcome()
     with machine_logging(), entry_logging("feedback-owner", identity, implementation_version(), state_root(),
-                                          console=False) as (logging_available, _):
-        return _main(argv, identity, logging_available)
+                                          console=False, outcome=outcome) as (logging_available, _):
+        return outcome.record(_main(argv, identity, logging_available))
 
 
 def _main(argv, identity: tuple[str, str], logging_available: bool) -> int:
@@ -379,7 +391,7 @@ def _main(argv, identity: tuple[str, str], logging_available: bool) -> int:
             if not isinstance(value, dict):
                 raise ValueError("action object required")
             result = runtime.apply(args.command, value)
-        print(canonical_bytes(result).decode("ascii"))
+        print(canonical_bytes(result).decode("ascii"))  # protocol-stdout: the one JSON result
     except (OSError, ValueError, TypeError, KeyError, RecursionError, ActionLedgerError):
         log.error("entry_failed stage=feedback-action command=%s", args.command, exc_info=True)
         if not logging_available or diagnostic_file_failed():

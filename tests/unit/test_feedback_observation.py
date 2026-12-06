@@ -32,7 +32,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.stockinfo_dl.cli import company_wiki_adapter_cli as cli
-from src.stockinfo_dl.domain import constants as C
 from src.stockinfo_dl.feedback import feedback_observation as fb
 from src.stockinfo_dl.ports.acquisition_budget import AcquisitionBudgetExceeded
 

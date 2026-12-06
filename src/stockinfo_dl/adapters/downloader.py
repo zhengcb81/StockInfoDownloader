@@ -4,13 +4,9 @@ This is the heart of the project. ~350 lines doing what the old project needed
 29,000 lines for.
 """
 
-import json
-import re
 import time
-from datetime import datetime
 from hashlib import sha256
-from pathlib import Path, PurePath, PureWindowsPath
-from threading import Lock
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .download_inventory import subdir_components, verify_downloads
@@ -20,16 +16,18 @@ from ..domain import constants as C
 from ..adapters.browser import PlaywrightBrowser
 from ..domain.disclosure_matching import matches_excluded, matches_keywords
 from ..domain.exceptions import BrowserDownloadError, BrowserError, DownloadError, OrgIdError, PaginationError
-from ..feedback.feedback_files import atomic_text, exclusive_file, native_path
-from ..observability.logger import log, redact
+from ..observability.logger import log
 from ..adapters.mapping import MappingManager
 from ..domain.models import DownloadRequest, DownloadResult, VerificationIssue, VerificationResult
 from ..observability.runtime_steps import checkpoint, exception_types
 from ..domain.string_utils import clean_filename
 from ..domain.transport_states import LoadState
 
-
 # Compatibility for existing imports of the downloader's former helpers.
+# These are deliberately re-exported (`X as X`) for the legacy module surface.
+from threading import Lock as Lock
+from ..feedback.feedback_files import atomic_text as atomic_text, exclusive_file as exclusive_file, native_path as native_path
+from ..observability.logger import redact as redact
 
 
 class StockDownloader:

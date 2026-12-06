@@ -62,9 +62,9 @@ def plan_work(
     test_cases = _specified_items(config, "test_cases")
     if test_cases is not None:
         return WorkPlan("test-cases", test_cases=test_cases)
-    companies = _specified_items(config, "companies")
-    if companies is not None:
-        return WorkPlan("config-companies", companies=companies, progress_name="config.json")
+    config_companies = _specified_items(config, "companies")
+    if config_companies is not None:
+        return WorkPlan("config-companies", companies=config_companies, progress_name="config.json")
     if config.get("stock_code"):
         return WorkPlan("config-stock", stock_code=config["stock_code"])
     return WorkPlan(

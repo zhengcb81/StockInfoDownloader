@@ -7,7 +7,6 @@ from ..domain.models import DownloadRequest
 from ..domain.exceptions import PaginationError
 from ..observability.logger import log
 from ..observability.runtime_steps import checkpoint
-import time
 
 
 def download_pages(browser, download_page, wait_for_page, request: DownloadRequest, downloaded: List[str]) -> None:

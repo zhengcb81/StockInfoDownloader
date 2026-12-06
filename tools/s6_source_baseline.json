@@ -1,9 +1,11 @@
 {
   "constant_shapes": {
+    "src/stockinfo_dl/adapters/cninfo_api.py:_BJ_CODE_PREFIXES": "88523a9315cd9e6a974d6fee686eeb89fe00ba4cefd2d5d87118e3014cff1b33",
     "src/stockinfo_dl/adapters/cninfo_api.py:_CATEGORY_PER_KIND": "c54803c4784b33d2e41a90dcd431777bd368069c296b94749f28dafaafceaf75",
+    "src/stockinfo_dl/adapters/cninfo_api.py:_TRANSPORT_STOP_CODES": "dafa8c9afc83d7638077c11c59615d2d8948fd305f56662f45a85eb0142a6e6f",
     "src/stockinfo_dl/adapters/cninfo_http.py:TRANSPORT_HOSTS": "e5df6f68466e2e57c39ce550ac20e268a979932b86536ec31d44bd3676f49826",
     "src/stockinfo_dl/adapters/company_wiki_adapter.py:_DEFAULT_EXCLUDED_TOKENS": "fa7903b911a6f13d525bc1141195688685f8dbfb570a141788dde28a1630839c",
-    "src/stockinfo_dl/cli/adapter_diagnostics.py:_NON_RETRYABLE_TYPES": "bb7689eadfcdfc5c455adfa7c0c9fd9178fb172a4be1dc2a2046b2999ad8beb8",
+    "src/stockinfo_dl/cli/adapter_diagnostics.py:_NON_RETRYABLE_TYPES": "4844bed98d16cb2bf643ce1f14cf35d7735f94f5ba3e7ef40e18c323fe896163",
     "src/stockinfo_dl/cli/adapter_diagnostics.py:_VERIFICATION_CODES": "0bc32f8478ca9923d2306fc11f9d217ad84699f102ad5e90857235758997a7a0",
     "src/stockinfo_dl/cli/batch_cli.py:SETTLEMENT_KEYS": "ba706976bfc820451a3f18f37c397b047c2a60df7d43c68acf9dee95c1386b64",
     "src/stockinfo_dl/cli/batch_cli.py:_SETTLEMENT_LOCK": "6ad772e588b96c7896cfc6a4b4987f51fbe0ee1d81a9ea95b1f3893844f0e34a",
@@ -11,12 +13,19 @@
     "src/stockinfo_dl/cli/feedback_owner.py:TERMINALS": "3f718f33b33a98e1b2a71edc5bb45663b48b0886b92161deaf76ef3af114833b",
     "src/stockinfo_dl/domain/constants.py:DEFAULT_DELAY_RANGE": "eb06e0c14e19569bb9ac313fecf7a0d68e10422268774d31b377d02fba0a2fd3",
     "src/stockinfo_dl/domain/constants.py:USER_AGENTS": "7b587c45ecebf8fa615f4be0fa55bbb95dae46457485e0c6fdf8fd7776838c7a",
-    "src/stockinfo_dl/domain/disclosure_contract.py:_LATEST_DOCUMENT_KINDS": "da09353b09b3b5c2872acca48ab4ffff71f04d61be6612aab2e2363a0c6e0577",
+    "src/stockinfo_dl/domain/disclosure_contract.py:_COMPACT_DATE_RE": "db5466167a442fd22ed18d9cc0e7fb5f1ad9e9bc7c54cb3c6932930d6e26f73b",
     "src/stockinfo_dl/domain/disclosure_contract.py:_SUPPORTED_MODES": "3442f484e3044d919593c9a99843852a182431fdf062655bf42d07bdfe285863",
-    "src/stockinfo_dl/domain/report_metadata.py:_AMENDED_TOKENS": "4d20ad268721c37d8b2f09092ff238f656a50a01c2c97252ead9dfae973624d2",
+    "src/stockinfo_dl/domain/report_metadata.py:_AMENDED_TOKENS": "e13b0a05838f30f1d98d1142b63d035c446a5f8333963f98b560016104424daa",
+    "src/stockinfo_dl/domain/report_metadata.py:_ANNUAL_TOKENS": "8d98c62eba769f5c355f83fe5f0517e1cbf91b224d131776af8719f05037e084",
+    "src/stockinfo_dl/domain/report_metadata.py:_CATEGORY_KINDS": "404369be977f11715f4cabfd68182c1f871774d1df994e418fee10cb846f5b1e",
+    "src/stockinfo_dl/domain/report_metadata.py:_DISCLOSURE_WINDOWS": "76efd7d1bea8a39593de430f55c48078db11d667c9114131bde67ee39cf62a88",
     "src/stockinfo_dl/domain/report_metadata.py:_QUARTER_NUMBERS": "a21b94bd43342ab95c0c44b5416191abd09171d5d04794f02b0287044fb0a1c5",
     "src/stockinfo_dl/domain/report_metadata.py:_QUARTER_RE": "78cbcc7588d29f5d74c66e1c6470420bd41374b972b1f86784551f1e25e7b47f",
-    "src/stockinfo_dl/domain/report_metadata.py:_YEAR_RE": "4d7360da165581af23d190fa658defcd28cfc69c84bb225757516966f3395a35",
+    "src/stockinfo_dl/domain/report_metadata.py:_QUARTER_TOKENS": "a3f9c552e81832677695e2a24748e89a9e7b91e88acdf0927c4165c06bde8378",
+    "src/stockinfo_dl/domain/report_metadata.py:_SEMI_RE": "3f583a9c3de804809cc93de39e11ed07023051b53fa1edea0c659aadc98d837d",
+    "src/stockinfo_dl/domain/report_metadata.py:_SHORT_QUARTER_RE": "a1205f08b650d3cdbef9c4836167c96b89218538a29e8e09c97cafbc85e221e5",
+    "src/stockinfo_dl/domain/report_metadata.py:_YEAR_RANGE_RE": "e3fc7f90fd7d2c8e000fc8f26f321161732037dcc608173f3d68a5264ca0f400",
+    "src/stockinfo_dl/domain/report_metadata.py:_YEAR_RE": "d4aaa77950b4fa0319cd488292d83f5f5b3b526b84eff3c4e195c7a301d8f0d6",
     "src/stockinfo_dl/feedback/feedback_action_contract.py:ACTIONS": "8325ab4721143cfd85f27e766d495b7df254cc04912c6a5751cd0b8b54a2b737",
     "src/stockinfo_dl/feedback/feedback_action_contract.py:_ACTION_ID": "6df26d69e95c79fe899bf5d2236ee66a2c02b22069a5aca81221f312d8cf5a59",
     "src/stockinfo_dl/feedback/feedback_candidate_capture.py:IDENTITY": "48e92f9243276fbef60a399519baf99517eab082bd6883c4cc98348666dbabb1",
@@ -28,12 +37,26 @@
     "src/stockinfo_dl/feedback/observation_contract.py:OPTIONAL_FIELDS": "a1bc80551dfb9eb70860e1a6b23beff047cae81cc9ee41e89dde884317b72695",
     "src/stockinfo_dl/feedback/observation_contract.py:REQUIRED_FIELDS": "7e2c8a79a6393d792502c1d3491357f0a6ddd0e7bca979f4bbe698743c0f67f4",
     "src/stockinfo_dl/feedback/observation_contract.py:_REF_PATTERN": "db3785093551805a0f43a69101b0fe89f3b85d4eeb275bb4a7b4cc9dac5bb38f",
-    "src/stockinfo_dl/observability/logger.py:_AUTH_SCHEME": "bd168b5d9dc8d454c486791e36c18f4f1b5b1b34ce6d074144d3966898b45f62",
-    "src/stockinfo_dl/observability/logger.py:_COOKIE": "b722f679a3df962f5a2cd10a11a2885d41b61f23e62f8f652b9ecb9da882a7c0",
-    "src/stockinfo_dl/observability/logger.py:_CREDENTIAL": "28a7a6ed72038751854644b567d1a7021945e6517ef9767ad6bffb9a2bfcb511",
-    "src/stockinfo_dl/observability/logger.py:_KEY_PREFIX": "09ef58d91273af22e15732cfaaade7b3b29f85ec654036b1eb65a4ed096ddc3e",
-    "src/stockinfo_dl/observability/logger.py:_URL_AUTHORITY": "3c3fbe296d99eb2d7f5b04de03f2f29bf444e85c259e71d0c50edf35c1fe6f38",
-    "src/stockinfo_dl/observability/logger.py:_URL_QUERY": "3f385a1808e0dc70665bbeec957794785111e13f1a4110c635470057d9d492bf"
+    "src/stockinfo_dl/observability/durable_log.py:_SENSITIVE_KEY": "aaf0b04288a98dd57713565ae8d926440af0b47dd0499bb934722312227c5da4",
+    "src/stockinfo_dl/observability/durable_log.py:_TRANSIENT_ERRNOS": "3ac02bc745174aca7fb91aab089d91d8764accc1004cc2dd82fce4183571fc88",
+    "src/stockinfo_dl/observability/durable_log.py:_TRANSIENT_WINERRORS": "7c92095c18bf640d7c7facb5113338853ad176723ea399e1862d3eeabc482410",
+    "src/stockinfo_dl/observability/log_probe.py:_EXIT_CODES": "f30294dd150d581856fe4396fa0d39a80f32d988a7d49074a919a208430304ea",
+    "src/stockinfo_dl/observability/redaction.py:_AUTH_HEADER": "2e8b1f5df234788e46b5a89aaf66dd4407f7404ce988efde1b8a4f229b39f4bc",
+    "src/stockinfo_dl/observability/redaction.py:_AUTH_SCHEME": "bad754c902c206a65c2a7f0709c4c9ac36e6557ad98b73fed18a03790163a51c",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_HEADER": "fc4f3dcab05266ebc2864ab5bc915d4d72a1abada8ed8e8eba616c0f31706b3f",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_IN_DQUOTE": "75ee47099aadf41aca68fabf9fe34df8f1c832f74e05bf8172018d4200e0dd7f",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_IN_SQUOTE": "43f9ff67c8cbea4d42cd19ccc46398b4262175cb97a2893476426ffc5209a1f6",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_KV": "a56d04db86b9e8b2b74d6c3df36ef8cf9117952ec588f5305d81554ba2d35ac2",
+    "src/stockinfo_dl/observability/redaction.py:_CREDENTIAL": "28a7a6ed72038751854644b567d1a7021945e6517ef9767ad6bffb9a2bfcb511",
+    "src/stockinfo_dl/observability/redaction.py:_KEY_PREFIX": "73fdf2c44706e45b82f16bbb97bc542b200bf4f6ca4e35a91ec6484919306ef8",
+    "src/stockinfo_dl/observability/redaction.py:_URL_AUTHORITY": "8a8823588a925d3632a6d728d056ccb77059c464f620fb93f764ea31aaea38dd",
+    "src/stockinfo_dl/observability/redaction.py:_URL_QUERY": "a09a79a4ffed272e5489b5b79b48548659be63b448603cd47293b8272e82bc35",
+    "src/stockinfo_dl/ports/acquisition_budget.py:_REQUIRED_PAYLOAD_FIELDS": "7a4bcebd4bb8e7eab20a6afe2bb6eed3354504535d030104ea6a982b18912f78"
+  },
+  "cycle_metrics": {
+    "cycle_edge_count": 0,
+    "cycle_node_count": 0,
+    "scc_count": 0
   },
   "findings": [
     {
@@ -43,7 +66,8 @@
       "signal": "shared-context-variable:_steps"
     }
   ],
-  "schema": "s6-static-baseline/1",
+  "internal_import_edges": 181,
+  "schema": "s6-static-baseline/2",
   "source_files": [
     "main.py",
     "src/__init__.py",
@@ -124,12 +148,17 @@
     "src/stockinfo_dl/feedback/run_feedback.py",
     "src/stockinfo_dl/feedback/sidecar.py",
     "src/stockinfo_dl/observability/__init__.py",
+    "src/stockinfo_dl/observability/durable_log.py",
+    "src/stockinfo_dl/observability/entrypoint.py",
+    "src/stockinfo_dl/observability/log_probe.py",
     "src/stockinfo_dl/observability/logger.py",
+    "src/stockinfo_dl/observability/redaction.py",
     "src/stockinfo_dl/observability/runtime_steps.py",
     "src/stockinfo_dl/ports/__init__.py",
     "src/stockinfo_dl/ports/acquisition_budget.py",
     "src/storage.py",
     "src/string_utils.py",
     "src/transport_states.py"
-  ]
+  ],
+  "spec_version": "2.0.0"
 }

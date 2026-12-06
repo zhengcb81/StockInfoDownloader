@@ -8,14 +8,14 @@ from ..domain.disclosure_contract import ADAPTER_NAME, ADAPTER_VERSION, SCHEMA_V
 from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquisitionBudget
 
 from ..feedback.feedback_publish import RunReceipt
-from ..observability.logger import diagnostic_file_failed, diagnostic_notice, log, redact
-from ..observability.runtime_steps import exception_types
+from ..observability.logger import diagnostic_file_failed, diagnostic_notice, redact
 
 
 _NON_RETRYABLE_TYPES = (
     "ValueError",
     "TypeError",
     "KeyError",
+    "ConfigError",
     "AcquisitionBudgetExceeded",
 )
 

@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from tests.native_process_fixture import native_run
-from src.stockinfo_dl.observability.logger import setup_logger
+from src.stockinfo_dl.observability.logger import machine_logging, setup_logger
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +53,42 @@ def test_explicit_quiet_logger_does_not_fall_through_to_root_console(capsys):
         for handler in list(logger.handlers):
             logger.removeHandler(handler)
             handler.close()
+
+
+def test_console_logger_guards_duplicate_root_stderr_propagation(capsys):
+    root = logging.getLogger()
+    ambient = logging.StreamHandler(sys.stderr)
+    root.addHandler(ambient)
+    logger = setup_logger(name="sid-s5-dedup-console", console=True)
+    try:
+        logger.warning("single console emission")
+        err = capsys.readouterr().err
+        assert err.count("single console emission") == 1
+    finally:
+        root.removeHandler(ambient)
+        ambient.close()
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
+
+
+def test_machine_logging_suppresses_legacy_alias_propagation(capsys):
+    root = logging.getLogger()
+    ambient = logging.StreamHandler(sys.stderr)
+    root.addHandler(ambient)
+    legacy = logging.getLogger("stock_downloader")
+    prev_prop = legacy.propagate
+    legacy.propagate = True
+    try:
+        with machine_logging():
+            assert legacy.propagate is False
+            legacy.warning("machine mode legacy message")
+            assert capsys.readouterr().err == ""
+        assert legacy.propagate is True
+    finally:
+        legacy.propagate = prev_prop
+        root.removeHandler(ambient)
+        ambient.close()
 
 
 def invoke_adapter(tmp_path: Path, *, log_path: Path, block_feedback: bool = False):

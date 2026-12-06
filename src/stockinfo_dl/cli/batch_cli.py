@@ -21,18 +21,17 @@ import concurrent.futures
 import sys
 import threading
 import time
-from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..cli.config import load_config
-from .work_plan import WorkPlan, plan_work
+from .work_plan import plan_work
 from ..domain import constants as C
 from ..adapters.downloader import StockDownloader
 from ..domain.exceptions import ConfigError
 from ..feedback.feedback_publish import OrdinaryRunFeedback, establish_identity, state_root
 from ..observability.logger import DiagnosticArgumentParser, diagnostic_file_failed, diagnostic_notice, entry_logging, log, setup_logger
+from ..observability.entrypoint import bootstrap
 from ..adapters.mapping import MappingManager
 from ..domain.models import DownloadRequest
 from ..cli.progress import ProgressTracker
@@ -199,7 +198,7 @@ class UnifiedRunner:
                         f"[{page_label}] {len(result.downloaded_files)} "
                         f"file(s) downloaded and verified OK"
                     )
-        except Exception as e:
+        except Exception:
             log.error("Task failed for %s", stock_code, exc_info=True)
             success = False
         finally:
@@ -375,6 +374,7 @@ def _refuse(feedback, *, stage: str, exc: Optional[BaseException] = None) -> Non
 
 
 def main():
+    bootstrap()
     identity = establish_identity()
     with entry_logging(
         "ordinary", identity, implementation_version(), state_root(),
@@ -430,7 +430,8 @@ def _main(feedback, log_identity: str):
         _refuse(feedback, stage="config", exc=e)
         sys.exit(1)
 
-    log_cfg = config.get("logging") if isinstance(config.get("logging"), dict) else {}
+    raw_log_cfg = config.get("logging")
+    log_cfg: dict[str, Any] = raw_log_cfg if isinstance(raw_log_cfg, dict) else {}
     configured_log_file = log_cfg.get("log_file", "") if log_cfg.get("log_to_file", True) else ""
     try:
         if configured_log_file:
@@ -457,15 +458,15 @@ def _main(feedback, log_identity: str):
         sys.exit(1)
 
     runner = UnifiedRunner(config, feedback=feedback, settlement=settlement)
-    if plan.source in ("companies-file", "config-companies"):
+    if plan.source in ("companies-file", "config-companies") and plan.companies is not None:
         progress = ProgressTracker()
-        progress.init_run(plan.progress_name, len(plan.companies))
+        progress.init_run(plan.progress_name or "", len(plan.companies))
         log.info(progress.summary())
         runner = UnifiedRunner(config, progress=progress, feedback=feedback, settlement=settlement)
         runner.run_multi(plan.companies, parallel=args.parallel, workers=args.workers)
-    elif plan.source in ("cli-stock", "config-stock"):
+    elif plan.source in ("cli-stock", "config-stock") and plan.stock_code is not None:
         runner.run_single(plan.stock_code)
-    elif plan.source == "test-cases":
+    elif plan.source == "test-cases" and plan.test_cases is not None:
         runner.run_test_cases(plan.test_cases)
     # plan.source == "none": an empty work list starts nothing, by design.
 

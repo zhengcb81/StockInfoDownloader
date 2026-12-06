@@ -41,5 +41,48 @@ from .stockinfo_dl.cli.feedback_owner import (
 )
 
 
+__all__ = [
+    "ACTIONS",
+    "ActionLedger",
+    "ActionLedgerError",
+    "ActionLedgerTransaction",
+    "ActionReceipt",
+    "CAPTURE",
+    "CAPTURE_DIR",
+    "CAPTURE_REF",
+    "CHECK_CANDIDATE_IDENTITY",
+    "CHECK_ORDINARY_TASK",
+    "CHECK_RUN_SETTLEMENT",
+    "CHECK_STAGED_FETCH",
+    "DiagnosticArgumentParser",
+    "IDENTITY",
+    "ISSUE_VERIFIED_ID_MISSING",
+    "OWNER",
+    "OwnerRuntime",
+    "PUBLICATION",
+    "SCHEMA_VERSION",
+    "SUCCEEDED",
+    "TERMINALS",
+    "canonical_bytes",
+    "diagnostic_file_failed",
+    "diagnostic_notice",
+    "digest",
+    "entry_logging",
+    "establish_identity",
+    "implementation_version",
+    "is_action_id",
+    "log",
+    "machine_logging",
+    "main",
+    "native_path",
+    "parse_action_request",
+    "repaired_candidate",
+    "state_root",
+    "unique_members",
+]
+
 if __name__ == "__main__":
+    from .stockinfo_dl.observability.entrypoint import bootstrap
+
+    bootstrap()
     raise SystemExit(main())

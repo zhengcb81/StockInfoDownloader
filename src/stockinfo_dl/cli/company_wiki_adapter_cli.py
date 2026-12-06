@@ -5,20 +5,28 @@ from __future__ import annotations
 from contextlib import redirect_stdout
 from dataclasses import asdict
 import json
-from pathlib import Path
 import sys
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..domain.disclosure_contract import SCHEMA_VERSION
 from .adapter_input import argument_parser, decode_candidate, decode_discovery, parse_payload
 from .adapter_diagnostics import emit_adapter_failure, resolve_failure_stage, sent_state, unavailable_notice
 from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquisitionBudget
-from ..adapters.company_wiki_adapter import ADAPTER_NAME, ADAPTER_VERSION, AdapterDiscoveryRequest, DisclosureCandidate, StockInfoCompanyWikiAdapter
+from ..adapters.company_wiki_adapter import (
+    ADAPTER_NAME, ADAPTER_VERSION, AdapterDiscoveryRequest as AdapterDiscoveryRequest,
+    DisclosureCandidate as DisclosureCandidate, StockInfoCompanyWikiAdapter,
+)
 from ..cli.config import load_config
 from ..feedback import observation_contract as fb
 from ..feedback.feedback_candidate_capture import capture_missing_identity
 from ..feedback.feedback_publish import RunReceipt, command_sink, establish_identity, state_root
-from ..observability.logger import DiagnosticArgumentParser, diagnostic_file_failed, diagnostic_notice, entry_logging, legacy_cleanup_console, log, machine_logging, redact, setup_config_logging
+from ..observability.logger import (
+    DiagnosticArgumentParser as DiagnosticArgumentParser, EntryOutcome,
+    diagnostic_file_failed as diagnostic_file_failed,
+    diagnostic_notice as diagnostic_notice, entry_logging, legacy_cleanup_console, log, machine_logging,
+    redact as redact, setup_config_logging,
+)
+from ..observability.entrypoint import bootstrap
 from ..observability.runtime_steps import capture_steps, exception_types, implementation_version
 
 
@@ -78,12 +86,14 @@ def _configure_command_log(config: dict[str, Any], identity: str) -> bool:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    bootstrap()
     identity = establish_identity()
+    outcome = EntryOutcome()
     with machine_logging(), entry_logging(
         "adapter", identity, implementation_version(), state_root(),
-        console=False, notice_on_parser_failure=False,
+        console=False, notice_on_parser_failure=False, outcome=outcome,
     ) as (logging_available, log_identity):
-        return _main(argv, identity, logging_available, log_identity)
+        return outcome.record(_main(argv, identity, logging_available, log_identity))
 
 
 def _main(
@@ -96,8 +106,8 @@ def _main(
     run = RunReceipt(entry="adapter", version=ADAPTER_VERSION, identity=identity)
     try:
         args = argument_parser().parse_args(argv)
-    except SystemExit as failure:
-        if failure.code:
+    except SystemExit as refusal:
+        if refusal.code:
             sink = None
             try:
                 sink = command_sink(ADAPTER_VERSION, identity=run.identity)
@@ -106,13 +116,17 @@ def _main(
                 action.finish("invalid_arguments", disposition="expected",
                               refusal_code="invalid_arguments",
                               details={"action": "adapter-arguments", "stage": "arguments", "sent": "not_sent"})
-                log.warning("adapter_arguments_refused run_id=%s exit_code=%s", sink.run_id, failure.code,
+                log.warning("adapter_arguments_refused run_id=%s exit_code=%s", sink.run_id, refusal.code,
                             exc_info=True)
-            except (OSError, ValueError, TypeError):
-                pass
+            except (OSError, ValueError, TypeError) as exc:
+                # The refusal is already reported on the machine channel; a
+                # feedback sink that cannot be opened must stay diagnosable
+                # instead of disappearing behind a bare ``pass``.
+                log.warning("adapter_argument_feedback_unavailable exception_type=%s",
+                            type(exc).__name__, exc_info=True)
             run.checkpoint("adapter-entry", {"stage": "arguments", "executed_state": "refused", "sent": "not_sent"})
             unavailable_notice(run, logging_available, sink)
-        run.finish({"result": "not_started", "exit_code": failure.code})
+        run.finish({"result": "not_started", "exit_code": refusal.code})
         raise
     run.checkpoint("adapter-entry", {"stage": "config", "executed_state": "loading", "sent": "not_sent"})
     config_failure = None
@@ -121,6 +135,9 @@ def _main(
     except Exception as exc:
         config = None
         config_failure = exc
+        # Configuration is rejected for a known reason; record the type here so
+        # the later refusal reports that cause instead of a mystery failure.
+        log.warning("adapter_config_rejected exception_type=%s", type(exc).__name__, exc_info=True)
     if config is not None:
         logging_available = _configure_command_log(config, log_identity) or logging_available
     # Explicit sidecars keep their format; direct execution uses owner delivery.
@@ -149,7 +166,7 @@ def _main(
     def _emit_budget(actual: str, disposition: str) -> None:
         if sink is None or feedback is None or budget is None or not sink.enabled:
             return
-        sink.emit(
+        emitted = sink.emit(
             fb.make_observation(
                 run_id=sink.run_id,
                 attempt_id=sink.attempt_id,
@@ -161,6 +178,11 @@ def _main(
                 version=ADAPTER_VERSION,
             )
         )
+        if not emitted:
+            log.warning(
+                "adapter_budget_observation_not_written run_id=%s step_id=%s actual=%s",
+                sink.run_id, feedback.step_id, actual,
+            )
 
     adapter: StockInfoCompanyWikiAdapter | None = None
     budget: ProviderAcquisitionBudget | None = None
@@ -173,7 +195,7 @@ def _main(
     step_id = "adapter-entry"
     observed_dispatch = None
 
-    def transport_step(details: dict[str, Any]) -> None:
+    def transport_step(details: Mapping[str, Any]) -> None:
         nonlocal observed_dispatch
         sent = details.get("sent")
         if sent == "sent" or (sent == "unknown" and observed_dispatch is None):
@@ -186,6 +208,12 @@ def _main(
 
     try:
         run.checkpoint("adapter-entry", {"stage": stage, "executed_state": "awaiting_input", "sent": "not_sent"})
+        # The configuration decision happens before any payload is read: a
+        # malformed payload must never mask the original configuration cause.
+        # Narrowing on ``config`` also lets the later request decoding index it.
+        if config is None:
+            stage = "config"
+            raise config_failure or RuntimeError("configuration unavailable")
         raw_input = sys.stdin.read()
         try:
             value = parse_payload(raw_input)
@@ -210,8 +238,6 @@ def _main(
                 page_limit = config["download"].get("discovery_max_pages")
                 request = decode_discovery(value, default_max_pages=page_limit)
             stage = "config"
-            if config_failure is not None:
-                raise config_failure
             adapter = _build_adapter(None)
             stage = args.action
             if args.action == "discover":
@@ -281,6 +307,7 @@ def _main(
                         if (
                             len(deviations) == 1
                             and verdict["issue_key"] == fb.ISSUE_VERIFIED_ID_MISSING
+                            and sink is not None
                             and sink.path is not None
                         ):
                             try:

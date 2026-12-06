@@ -1,9 +1,7 @@
 # -*- coding: utf-8 -*-
 """Unit tests for src.progress.ProgressTracker."""
 import json
-from pathlib import Path
 
-import pytest
 
 from src.stockinfo_dl.cli.progress import ProgressTracker
 

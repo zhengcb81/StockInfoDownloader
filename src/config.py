@@ -7,3 +7,11 @@ from .stockinfo_dl.cli.config import (
     load_config,
     log,
 )
+__all__ = [
+    "ConfigError",
+    "default_config",
+    "load_companies",
+    "load_config",
+    "log",
+]
+

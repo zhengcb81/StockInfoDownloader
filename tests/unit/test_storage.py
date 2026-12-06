@@ -1,5 +1,4 @@
 """Unit tests for storage module."""
-import json
 import tempfile
 
 import pytest

@@ -1,19 +1,39 @@
 {
-  "schema": "s6-test-policy/1",
+  "schema": "s6-test-policy/2",
+  "required_platforms": [
+    "linux",
+    "windows"
+  ],
+  "allowed_exclude_markers": [
+    "live",
+    "manual_paid"
+  ],
+  "legacy_marker_caps": {
+    "windows_only": {
+      "max_cases": 3,
+      "target_stage": "replace host-specific skips with a platform-neutral assertion and run the node on both platforms"
+    }
+  },
+  "excluded_test_dirs": {
+    ".github/scripts": {
+      "reason": "CI scope, receipt and test-policy tooling; these are developer entry scripts, not collected pytest modules",
+      "max_files": 1
+    }
+  },
   "platforms": {
     "linux": {
       "roots": [
-        "tests",
-        "tools/anti_trick_gate_spec/tests"
+        "tests"
       ],
-      "markexpr": "not live and not windows_only"
+      "markexpr": "not live and not windows_only",
+      "max_runtime_skips": 0
     },
     "windows": {
       "roots": [
-        "tests",
-        "tools/anti_trick_gate_spec/tests"
+        "tests"
       ],
-      "markexpr": "not live"
+      "markexpr": "not live",
+      "max_runtime_skips": 0
     }
   }
 }

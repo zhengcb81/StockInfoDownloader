@@ -16,8 +16,9 @@ class _DelayedMenuPage:
             return "clicked"
         return "active" if self.active else "inactive"
 
-    def wait_for_function(self, script: str, argument: list[str], *, timeout: int) -> None:
-        assert argument == [PlaywrightBrowser._MENU_SELECTOR, "定期报告"]
+    def wait_for_function(self, script: str, *, arg: list[str], timeout: int) -> None:
+        # Playwright's real signature is keyword-only for ``arg``.
+        assert arg == [PlaywrightBrowser._MENU_SELECTOR, "定期报告"]
         self.wait_calls.append((script, timeout))
         if self.activate_after_wait:
             self.active = True
@@ -32,7 +33,7 @@ class _UnknownMenuPage:
     def evaluate(self, script: str, argument: list[str]) -> str:
         return "unknown"
 
-    def wait_for_function(self, script: str, argument: list[str], *, timeout: int) -> None:
+    def wait_for_function(self, script: str, *, arg: list[str], timeout: int) -> None:
         self.wait_calls += 1
 
 

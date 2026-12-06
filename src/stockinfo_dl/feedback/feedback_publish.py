@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 from ..feedback.feedback_observation import filter_details
+from ..observability.entrypoint import bootstrap
 from ..observability.logger import DiagnosticArgumentParser
+from ..observability.logger import EntryOutcome
 from ..observability.logger import diagnostic_file_failed
 from ..observability.logger import diagnostic_notice
 from ..observability.logger import entry_logging
@@ -11,15 +15,10 @@ from ..observability.logger import log
 from ..observability.logger import machine_logging
 from ..observability.runtime_steps import implementation_version
 from .journal import ack_pending
-from .journal import delivery_record
 from .journal import finish_receipt
 from .journal import read_pending
 from .journal import read_receipts
 from .journal import save_pending
-from .journal import utc_now_pub
-from .journal import write_checkpoint
-from .journal import write_json
-from .journal import write_lines
 from .journal import write_startup_receipt
 from .layout import DEFERRED
 from .layout import DELIVERED
@@ -30,25 +29,17 @@ from .layout import ORDINARY_VERSION
 from .layout import PENDING_SCHEMA
 from .layout import READY_SCHEMA
 from .layout import RECEIPT_SCHEMA
-from .layout import deliveries_dir
 from .layout import observations_dir
 from .layout import occurrence_id
 from .layout import pending_dir
-from .layout import read_receipt_header
 from .layout import resolve_target
-from .layout import run_key
-from .layout import run_receipt_path
-from .layout import run_scope
-from .layout import run_write_path
 from .layout import runs_dir
 from .layout import state_root
-from .publisher import NativeFeedbackSink
-from .publisher import Publisher
-from .publisher import command_sink
-from .publisher import publish_to_inbox
+from .journal import write_checkpoint
+from .layout import run_receipt_path
+from .publisher import NativeFeedbackSink, Publisher, command_sink
 from .publisher import republish
-from .run_feedback import OrdinaryRunFeedback
-from .run_feedback import RunReceipt
+from .run_feedback import OrdinaryRunFeedback, RunReceipt
 from .layout import establish_identity
 from .run_feedback import task_step_id
 from pathlib import Path
@@ -83,10 +74,12 @@ def _reconcile_report(root: Path | None) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    bootstrap()
     identity = establish_identity()
+    outcome = EntryOutcome()
     with machine_logging(), entry_logging("feedback-publish", identity, implementation_version(), state_root(),
-                                          console=False) as (logging_available, _):
-        return _main(argv, identity, logging_available)
+                                          console=False, outcome=outcome) as (logging_available, _):
+        return outcome.record(_main(argv, identity, logging_available))
 
 
 def _main(argv: list[str] | None, identity: tuple[str, str], logging_available: bool) -> int:
@@ -104,15 +97,19 @@ def _main(argv: list[str] | None, identity: tuple[str, str], logging_available: 
             result: dict[str, Any] = republish(args.state_root)
         else:
             result = _reconcile_report(args.state_root)
-    except (OSError, RuntimeError, ValueError, TypeError):
-        log.error("entry_failed stage=feedback-delivery command=%s", args.command, exc_info=True)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+        # Delivery reads the owner ledger and JSON sidecars: a closed database or
+        # an unreadable saved receipt is an ordinary failure, and the original
+        # cause chain must survive into the diagnostic entry.
+        log.error("entry_failed stage=feedback-delivery command=%s exception_type=%s",
+                  args.command, type(exc).__name__, exc_info=True)
         if not logging_available or diagnostic_file_failed():
             diagnostic_notice(identity)
         return 1
     log.info("entry_finished command=%s exit_code=0", args.command)
     if not logging_available or diagnostic_file_failed():
         diagnostic_notice(identity)
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))  # protocol-stdout: the one JSON document
     return 0
 
 
@@ -148,4 +145,11 @@ __all__ = [
     "state_root",
     "task_step_id",
     "write_startup_receipt",
+    # Compatibility re-exports: the CLI diagnostic helpers and the legacy
+    # ``src/feedback_publish.py`` entry consume these through this module.
+    "NativeFeedbackSink",
+    "RunReceipt",
+    "command_sink",
+    "run_receipt_path",
+    "write_checkpoint",
 ]

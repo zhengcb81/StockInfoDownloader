@@ -68,22 +68,25 @@ class OrgIdCrawler:
 
     def _crawl(self, stock_code: str) -> Optional[str]:
         """Core crawl logic — search → find company link → extract org_id."""
+        browser = self._browser
+        if browser is None:
+            return None
         search_url = C.SEARCH_URL_TEMPLATE.format(stock_code=stock_code)
         log.info(f"Searching for org_id: {search_url}")
 
-        if not self._browser.navigate(search_url):
+        if not browser.navigate(search_url):
             log.error("Failed to navigate to search page")
             return None
 
         time.sleep(C.SPA_CONTENT_WAIT)
 
         # Find company link using XPath selector
-        elements = self._browser.find_elements(
+        elements = browser.find_elements(
             f"xpath=//a[contains(@href, 'new/disclosure') and contains(@href, '{stock_code}')]"
         )
         for el in elements:
             try:
-                href = self._browser.get_attribute(el, "href") or ""
+                href = browser.get_attribute(el, "href") or ""
                 if not href:
                     continue
 
@@ -98,7 +101,7 @@ class OrgIdCrawler:
 
         # Fallback: extract from page source
         try:
-            page_source = self._browser.get_page_source()
+            page_source = browser.get_page_source()
             match = re.search(r"orgId['\"]?\s*[:=]\s*['\"]([^'\"]+)", page_source)
             if match:
                 org_id = match.group(1)

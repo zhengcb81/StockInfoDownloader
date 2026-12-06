@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Any
 from urllib.parse import quote
 
 from . import constants as C
@@ -176,8 +177,9 @@ def validated_page(payload: dict) -> tuple[int, list, int | None, bool]:
     total = payload.get("totalRecordNum")
     if not isinstance(total, int):
         # Some responses use string; coerce defensively.
+        untyped_total: Any = total
         try:
-            total = int(total)
+            total = int(untyped_total)
         except (TypeError, ValueError) as exc:
             raise CninfoApiError(
                 f"API 'totalRecordNum' must be int, got {type(total).__name__}",

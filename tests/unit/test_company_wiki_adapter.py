@@ -908,7 +908,6 @@ def test_cli_page_one_failure_keeps_typed_error_contract(monkeypatch, tmp_path):
     of masquerading as a confirmed-empty result."""
     import urllib.error
 
-    from tests.unit.conftest import ReplayTransport
 
     _cli_env(monkeypatch, tmp_path)
 

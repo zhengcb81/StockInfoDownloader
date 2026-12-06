@@ -183,6 +183,9 @@ def finish_receipt(
 def _receipt_view(
     scope: tuple[str, str], headers: list[tuple[bool, dict]], checkpoints: list[dict],
 ) -> dict:
+    # Both legs build a partial presentation row and later attach derived
+    # collections, so the row is a heterogeneous mapping from the start.
+    row: dict[str, Any]
     if not headers:
         run_id, attempt_id = scope
         row = {"schema_version": RECEIPT_SCHEMA, "owner": OWNER,
@@ -215,7 +218,7 @@ def read_receipts(root: Path | None = None) -> list[dict[str, Any]]:
     for path in sorted(paths):
         header = read_receipt_header(path)
         header_scope = run_scope(header, path) if header is not None else None
-        if header_scope is not None:
+        if header is not None and header_scope is not None:
             headers[header_scope].append((path.stem == run_key(*header_scope), header))
         occurrences: dict[tuple[tuple[str, str], bytes], int] = defaultdict(int)
         for event in _read_checkpoints(path.with_suffix(".jsonl")):

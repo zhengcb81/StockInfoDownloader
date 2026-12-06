@@ -1,6 +1,5 @@
 """Unit tests for FailedDownloadLogger."""
 import json
-import tempfile
 from pathlib import Path
 
 from src.stockinfo_dl.adapters.downloader import FailedDownloadLogger

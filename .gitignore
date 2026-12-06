@@ -20,6 +20,8 @@ end2end_test/extended_test_results/
 !tests/**/*.json
 !tools/s6_source_baseline.json
 !tools/s6_test_policy.json
+!tools/anti_trick_gate_spec/spec_manifest.json
+!ci_contract.json
 .env
 .coverage
 htmlcov/
