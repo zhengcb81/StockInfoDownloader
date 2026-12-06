@@ -187,7 +187,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sid-offline-${{ matrix.os }}
+          # Attempt-scoped name: a joint receipt may only ever combine shards
+          # produced by one and the same workflow attempt.
+          name: sid-offline-${{ matrix.os }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sid-evidence/*.json
           if-no-files-found: error
 
@@ -210,11 +212,16 @@ jobs:
           python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
-          pattern: sid-offline-*
+          # Only this attempt's shards: mixing attempts is how a stale, failed
+          # shard can masquerade as the current contract.
+          pattern: sid-offline-*-${{ github.run_attempt }}
           path: sid-evidence
           merge-multiple: true
       # One joint decision over both platforms' s6-pytest-evidence/3 shards:
       # a per-runner single-platform pass cannot hide a missing node on the other OS.
+      - name: Show the collected shards
+        shell: bash
+        run: python .github/scripts/evidence_shards.py sid-evidence
       - name: Aggregate both platforms into one coverage contract
         shell: bash
         run: |
