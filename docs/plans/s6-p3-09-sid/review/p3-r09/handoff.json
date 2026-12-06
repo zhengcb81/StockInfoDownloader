@@ -1,0 +1,23 @@
+{
+  "card": "P3-R09",
+  "repo": "StockInfoDownloader",
+  "branch": "codex/p3-r09-sid-20261205",
+  "base_sha": "d1322c8",
+  "source_sha": "127cb77ffe2d82f767e6181efb91f005c187850e",
+  "spec_version": "2.0.0",
+  "spec_manifest_sha256": "97a3f0ffdef28c00dbe31bf72bd962e4eda151197dd83c2aa25fa476bdfbbbd6",
+  "metrics": {
+    "internal_import_edges": 181,
+    "cycle_node_count": 0,
+    "cycle_edge_count": 0,
+    "baseline_slack": 0,
+    "at11_count": 0,
+    "at13_count": 0,
+    "at14_count": 0,
+    "mypy_files": 89,
+    "redaction_vectors": "32/32 + 4/4 benign + 32/32 idempotent + V32 valid JSON + 7/7 cookies + 4/4 prose + 15 ReDoS max 7.94ms",
+    "rollover_scenarios": "R01-R05 (real feedback_owner + company_wiki_adapter_cli stderr JSON) + B-04 (0 visible windows) + active-first archive preservation"
+  },
+  "review_verdict": "ACCEPTED",
+  "review_receipt": "docs/plans/s6-p3-09-sid/review/p3-r09/review_receipt.json"
+}

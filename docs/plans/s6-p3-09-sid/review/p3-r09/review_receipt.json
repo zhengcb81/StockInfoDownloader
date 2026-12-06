@@ -1,0 +1,28 @@
+{
+  "schema_version": "anti-trick-review-receipt/1",
+  "card_id": "P3-R09",
+  "repo": "StockInfoDownloader",
+  "commit_sha": "127cb77ffe2d82f767e6181efb91f005c187850e",
+  "verdict": "ACCEPTED",
+  "blocking_findings": [],
+  "adversarial_probe_run": "Independent adversarial audit (3 rounds, read-only) ACCEPTED at 127cb77ffe2d82f767e6181efb91f005c187850e vs base d1322c8: verify-manifest v2.0.0 valid=true (byte-identical spec_manifest.json); redaction 32/32 vectors + 4/4 benign + 32/32 idempotent + V32 valid JSON + embedded JSON cookie preserves siblings + 7/7 folded/quoted cookies 0 leaks + 4/4 financial prose untouched + 15 ReDoS probes max 7.94ms (<50ms, incl. dquote-Cookie-sp8000 3.15ms, squote-Cookie-sp8000 3.64ms, dquote-SetCookie-sp8000 7.18ms, Auth-sp8000 5.23ms); real-CLI R05 (company_wiki_adapter_cli discover rc=1 & feedback_owner triage rc=2 / get-action rc=0 under dual-readonly dirs) preserves valid last-line stderr JSON with warning_count=1 and no trailing chatter; B-04 real CLIs (feedback_owner, company_wiki_adapter_cli, batch_cli) new_visible_windows=0 on Win32; DurableJsonlLog._rotate active-first staging preserves .1/.2/.3 archives across 6 crossing writes under Windows read lock (lost_events=[]); DurableJsonlLog.write redacts secrets on disk (0 leaks); full v2 scan (--strict --no-slack --zero-rule AT-11/AT-13/AT-14 --log-writer-bool emit_durable_event/emit, 181 internal edges, cycle_metrics=0) + BOM-free s6_source_baseline.json + baseline-diff vs d1322c8 valid=true + ci-contract valid=true + repo_coverage_findings=[] + ruff rc=0 + mypy win32(3.10)/linux(3.12) rc=0 (59/89 files) + pytest contract/s5 suites green (0 failures) + G8 zero-residual grep=0.",
+  "file_sha256": {
+    "tools/anti_trick_gate_spec/spec_manifest.json": "97a3f0ffdef28c00dbe31bf72bd962e4eda151197dd83c2aa25fa476bdfbbbd6",
+    "src/stockinfo_dl/observability/redaction.py": "e7189a6cc7c471e6b1106155f7a7ad275b4b86226e2acb25c765ec19f56d22be",
+    "src/stockinfo_dl/observability/durable_log.py": "83c7606f1f9d312fec82734b9d37bfac5d41e8a0d28d65c2d6c4e7ed73deff31",
+    "src/stockinfo_dl/observability/logger.py": "6fd841696638c0b42f62db60ffcd381bacb6dc465b9b8f716229544abe0a68f4",
+    "src/stockinfo_dl/observability/entrypoint.py": "9e06da262e8a022f03cfd9a91f4bfe41b7e9d07f563e2c7c0d6328dcaec91a99",
+    "src/stockinfo_dl/cli/company_wiki_adapter_cli.py": "a65fd3ac718deaffb4123121b69213c8b5323fcc7bdb8d7d533fd957f1701d4f",
+    "src/stockinfo_dl/cli/feedback_owner.py": "02b79cc57005d6b5e1a6b11b52bb2e2453cc1c51cc4aac21066725e8d4c2f461",
+    "src/stockinfo_dl/feedback/feedback_publish.py": "f658c2d21cd3dc397ac7a9c542794c84acc4d8e03514b059ee12a8567901b1a1",
+    "src/stockinfo_dl/feedback/sidecar.py": "60337d94c20c2b6879145f7011882bd55bbc8aea921d5293978160322ea9c6ca",
+    "tools/s6_source_baseline.json": "82a7922839444238ea510ce7727907719237139a56eabaccd7a7f4abd14ed5f3",
+    "tests/contract/test_redaction_compliance.py": "5ae735481863d66491f31b79e0da24cc5698fdb31574289a70e0ea16313e4527",
+    "tests/contract/test_rollover_durability.py": "17e762784fbc1b3f637f55248d6892c54e4c033a1f713e4537ea8fb784a2ca34",
+    "tests/contract/test_console_windows_b04.py": "b462f3839ae4b8a9171a72625b942190a1e6aded72f3b71514a4e6ace55728b4",
+    "tests/contract/test_anti_trick_gates.py": "ed1e461bbb622adcebcd51d7ce068563742b9f0d25cea64b034f4e035c3eb989",
+    "ci_contract.json": "7b2a5eb36dc60cedf333df0bdd2ef8d108a2dcd2fa41e85dc45e0709ad2b6a78",
+    "pyproject.toml": "0dd4e3e0d734117d473bc4ae2df8b652580df69af4a5e1c02c82116dc7a61d45",
+    ".github/workflows/ci.yml": "800a0a3baf0d55c3f5f4ef97db3a9a984ae0f02bd5e1c178bb946a4bcee2f111"
+  }
+}
