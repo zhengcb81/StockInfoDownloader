@@ -1,4 +1,4 @@
-﻿{
+{
   "constant_shapes": {
     "src/stockinfo_dl/adapters/cninfo_api.py:_BJ_CODE_PREFIXES": "88523a9315cd9e6a974d6fee686eeb89fe00ba4cefd2d5d87118e3014cff1b33",
     "src/stockinfo_dl/adapters/cninfo_api.py:_CATEGORY_PER_KIND": "c54803c4784b33d2e41a90dcd431777bd368069c296b94749f28dafaafceaf75",
@@ -37,15 +37,19 @@
     "src/stockinfo_dl/feedback/observation_contract.py:OPTIONAL_FIELDS": "a1bc80551dfb9eb70860e1a6b23beff047cae81cc9ee41e89dde884317b72695",
     "src/stockinfo_dl/feedback/observation_contract.py:REQUIRED_FIELDS": "7e2c8a79a6393d792502c1d3491357f0a6ddd0e7bca979f4bbe698743c0f67f4",
     "src/stockinfo_dl/feedback/observation_contract.py:_REF_PATTERN": "db3785093551805a0f43a69101b0fe89f3b85d4eeb275bb4a7b4cc9dac5bb38f",
+    "src/stockinfo_dl/observability/durable_log.py:_SENSITIVE_KEY": "aaf0b04288a98dd57713565ae8d926440af0b47dd0499bb934722312227c5da4",
     "src/stockinfo_dl/observability/durable_log.py:_TRANSIENT_ERRNOS": "3ac02bc745174aca7fb91aab089d91d8764accc1004cc2dd82fce4183571fc88",
     "src/stockinfo_dl/observability/durable_log.py:_TRANSIENT_WINERRORS": "7c92095c18bf640d7c7facb5113338853ad176723ea399e1862d3eeabc482410",
     "src/stockinfo_dl/observability/log_probe.py:_EXIT_CODES": "f30294dd150d581856fe4396fa0d39a80f32d988a7d49074a919a208430304ea",
     "src/stockinfo_dl/observability/redaction.py:_AUTH_HEADER": "2e8b1f5df234788e46b5a89aaf66dd4407f7404ce988efde1b8a4f229b39f4bc",
     "src/stockinfo_dl/observability/redaction.py:_AUTH_SCHEME": "bad754c902c206a65c2a7f0709c4c9ac36e6557ad98b73fed18a03790163a51c",
-    "src/stockinfo_dl/observability/redaction.py:_COOKIE": "b722f679a3df962f5a2cd10a11a2885d41b61f23e62f8f652b9ecb9da882a7c0",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_HEADER": "fc4f3dcab05266ebc2864ab5bc915d4d72a1abada8ed8e8eba616c0f31706b3f",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_IN_DQUOTE": "75ee47099aadf41aca68fabf9fe34df8f1c832f74e05bf8172018d4200e0dd7f",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_IN_SQUOTE": "43f9ff67c8cbea4d42cd19ccc46398b4262175cb97a2893476426ffc5209a1f6",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE_KV": "a56d04db86b9e8b2b74d6c3df36ef8cf9117952ec588f5305d81554ba2d35ac2",
     "src/stockinfo_dl/observability/redaction.py:_CREDENTIAL": "28a7a6ed72038751854644b567d1a7021945e6517ef9767ad6bffb9a2bfcb511",
     "src/stockinfo_dl/observability/redaction.py:_KEY_PREFIX": "73fdf2c44706e45b82f16bbb97bc542b200bf4f6ca4e35a91ec6484919306ef8",
-    "src/stockinfo_dl/observability/redaction.py:_URL_AUTHORITY": "42bf41d935631a60f0478dcdc7affc279bff4a6af98da87bf42762fb1adbc4dc",
+    "src/stockinfo_dl/observability/redaction.py:_URL_AUTHORITY": "8a8823588a925d3632a6d728d056ccb77059c464f620fb93f764ea31aaea38dd",
     "src/stockinfo_dl/observability/redaction.py:_URL_QUERY": "a09a79a4ffed272e5489b5b79b48548659be63b448603cd47293b8272e82bc35",
     "src/stockinfo_dl/ports/acquisition_budget.py:_REQUIRED_PAYLOAD_FIELDS": "7a4bcebd4bb8e7eab20a6afe2bb6eed3354504535d030104ea6a982b18912f78"
   },

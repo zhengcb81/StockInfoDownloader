@@ -19,7 +19,9 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import sys
+import threading
 import time
 from typing import Any, Callable, Mapping
 
@@ -39,6 +41,30 @@ _TRANSIENT_WINERRORS = frozenset({5, 32, 33})
 # EDEADLK is what msvcrt reports when its bounded lock retries are exhausted:
 # contention, not a permanent fault, so the event must still be written.
 _TRANSIENT_ERRNOS = frozenset({errno.EAGAIN, errno.EACCES, errno.EBUSY, errno.EDEADLK})
+_SENSITIVE_KEY = re.compile(
+    r"(?i)^(?:[a-z0-9_-]{1,64}[-_])?"
+    r"(?:authorization|proxy-authorization|api[-_]?key|secret|token|password|credential|signature|cookie|set-cookie)$"
+)
+
+
+def _redact_value(value: Any) -> Any:
+    """Recursively redact credentials in structured event payloads."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, Mapping):
+        redacted: dict[Any, Any] = {}
+        for key, item in value.items():
+            safe_key = redact(key) if isinstance(key, str) else key
+            if isinstance(key, str) and isinstance(item, str) and _SENSITIVE_KEY.match(key):
+                redacted[safe_key] = "<redacted>"
+            else:
+                redacted[safe_key] = _redact_value(item)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_value(item) for item in value]
+    return value
 
 
 def is_transient_lock_error(exc: OSError) -> bool:
@@ -78,12 +104,14 @@ class DurableJsonlLog:
         self.active = self.target
         self._warn = warn or _stderr_warning
         self._reported = False
+        self._state_lock = threading.Lock()
 
     # -- public -----------------------------------------------------------
-    def write(self, event: Mapping[str, Any]) -> bool:
+    def write(self, event: Mapping[str, Any], *, allow_stderr: bool = True) -> bool:
         """Append one event; return ``False`` instead of raising on I/O failure."""
+        safe_event = _redact_value(dict(event))
         payload = (
-            json.dumps(dict(event), ensure_ascii=True, separators=(",", ":"), sort_keys=True) + "\n"
+            json.dumps(safe_event, ensure_ascii=True, separators=(",", ":"), sort_keys=True) + "\n"
         ).encode("utf-8")
         last_error: OSError | None = None
         for candidate in self._candidates():
@@ -98,7 +126,8 @@ class DurableJsonlLog:
                     # to persist, so wait briefly instead of dropping it.
                     time.sleep(_LOCK_RETRY_SECONDS * (attempt + 1))
                     continue
-                self.active = candidate
+                with self._state_lock:
+                    self.active = candidate
                 return True
         reason = "no-candidate"
         if last_error is not None:
@@ -106,23 +135,42 @@ class DurableJsonlLog:
                 f"{type(last_error).__name__}:errno={last_error.errno}"
                 f":winerror={getattr(last_error, 'winerror', None)}"
             )
-        self._diagnose(f"diagnostic event log unavailable ({reason})")
+        if allow_stderr:
+            self._diagnose(f"diagnostic event log unavailable ({reason})")
         return False
 
     # -- internals --------------------------------------------------------
     def _candidates(self) -> tuple[Path, ...]:
-        if self.fallback is None or self.fallback == self.active:
-            return (self.active,)
-        if self.active == self.target:
+        with self._state_lock:
+            active = self.active
+        if self.fallback is None or self.fallback == active:
+            return (active,)
+        if active == self.target:
             return (self.target, self.fallback)
         return (self.fallback, self.target)
 
     def _diagnose(self, message: str) -> None:
         # A permanent fault is reported once; a broken sink must not spam.
-        if self._reported:
-            return
-        self._reported = True
+        with self._state_lock:
+            if self._reported:
+                return
+            self._reported = True
         self._warn(message)
+
+    def _pending_rotation(self, target: Path) -> Path | None:
+        prefix = target.name + ".rotating."
+        try:
+            entries = target.parent.iterdir()
+        except FileNotFoundError:
+            return None
+        return next(
+            (
+                path
+                for path in entries
+                if path.name.startswith(prefix) and path.name[len(prefix):].isdecimal()
+            ),
+            None,
+        )
 
     def _append(self, target: Path, payload: bytes) -> None:
         target = native_path(target)
@@ -133,16 +181,19 @@ class DurableJsonlLog:
                 # A peer finished rotating between the existence check and the
                 # stat; the append below recreates the active file.
                 size = 0
-            if self.max_bytes > 0 and self.backup_count > 0 and size and size + len(payload) > self.max_bytes:
-                try:
-                    self._rotate(target)
-                    size = 0
-                except OSError as exc:
-                    if not is_transient_lock_error(exc):
-                        raise
-                    # A reader (or a peer mid-rotation) holds the active file.
-                    # Keep this record in the active file; the next write retries.
-                    del size
+            if self.max_bytes > 0 and self.backup_count > 0:
+                pending = self._pending_rotation(target)
+                if pending is not None or (size and size + len(payload) > self.max_bytes):
+                    try:
+                        if pending is not None:
+                            self._rotate(target, pending)
+                        if size and size + len(payload) > self.max_bytes:
+                            self._rotate(target, None)
+                    except OSError as exc:
+                        if not is_transient_lock_error(exc):
+                            raise
+                        # A reader (or a peer mid-rotation) holds the active file.
+                        # Keep this record in the active file; the next write retries.
             with target.open("ab+") as stream:
                 stream.seek(0, os.SEEK_END)
                 if stream.tell() > 0:
@@ -154,22 +205,34 @@ class DurableJsonlLog:
                 stream.flush()
                 os.fsync(stream.fileno())
 
-    def _rotate(self, target: Path) -> None:
-        for index in range(self.backup_count - 1, 0, -1):
-            source = target.with_name(f"{target.name}.{index}")
+    def _rotate(self, target: Path, pending: Path | None = None) -> None:
+        # Stage the active file first so a Windows reader holding it cannot
+        # evict or corrupt historical .1..N archives before rollover can start.
+        stem = target.name + ".rotating"
+        if pending is None:
+            pending = target.with_name(f"{stem}.{self.backup_count}")
+            try:
+                os.replace(target, pending)
+            except FileNotFoundError:
+                # A peer rotated the active file between our size check and this
+                # move.  Nothing is lost: the append recreates the active file.
+                return
+        index = int(pending.suffix[1:])
+        while index > 1:
+            source = target.with_name(f"{target.name}.{index - 1}")
             if source.exists():
-                try:
-                    os.replace(source, target.with_name(f"{target.name}.{index + 1}"))
-                except FileNotFoundError:
-                    # A peer shifted this generation while we held the lock
-                    # through the same family; its result is equivalent.
-                    continue
-        try:
-            os.replace(target, target.with_name(f"{target.name}.1"))
-        except FileNotFoundError:
-            # A peer rotated the active file between our size check and this
-            # move.  Nothing is lost: the append recreates the active file.
-            return
+                os.replace(source, target.with_name(f"{target.name}.{index}"))
+            # Persist which shift is next so a held archive or killed writer
+            # cannot repeat earlier shifts and evict more retained files.
+            next_pending = target.with_name(f"{stem}.{index - 1}")
+            os.replace(pending, next_pending)
+            pending = next_pending
+            index -= 1
+        os.replace(pending, target.with_name(f"{target.name}.1"))
+
+
+_sinks_lock = threading.Lock()
+_sinks: dict[tuple[Path, Path | None], DurableJsonlLog] = {}
 
 
 def configured_log_dirs() -> tuple[Path | None, Path | None]:
@@ -183,22 +246,31 @@ def configured_log_dirs() -> tuple[Path | None, Path | None]:
 
 
 def diagnostic_log() -> DurableJsonlLog | None:
-    """Build the durable event sink for this deployment, if one is configured."""
+    """Return the process-scoped durable event sink for the configured dirs."""
     primary, fallback = configured_log_dirs()
     if primary is None:
         return None
-    return DurableJsonlLog(
-        primary / EVENT_FILE,
-        fallback=fallback / EVENT_FILE if fallback is not None else None,
+    key = (
+        Path(os.path.abspath(primary)),
+        Path(os.path.abspath(fallback)) if fallback is not None else None,
     )
+    with _sinks_lock:
+        sink = _sinks.get(key)
+        if sink is None:
+            sink = DurableJsonlLog(
+                key[0] / EVENT_FILE,
+                fallback=key[1] / EVENT_FILE if key[1] is not None else None,
+            )
+            _sinks[key] = sink
+        return sink
 
 
-def emit(event: Mapping[str, Any]) -> bool:
+def emit(event: Mapping[str, Any], *, allow_stderr: bool = True) -> bool:
     """Write one operational event; a missing channel is simply ``False``."""
     sink = diagnostic_log()
     if sink is None:
         return False
-    return sink.write(event)
+    return sink.write(event, allow_stderr=allow_stderr)
 
 
 __all__ = [

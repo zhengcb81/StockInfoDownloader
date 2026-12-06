@@ -164,6 +164,7 @@ jobs:
             --machine-entry src/stockinfo_dl/feedback/feedback_publish.py \
             --machine-entry src/stockinfo_dl/observability/log_probe.py \
             --root-logger stockinfo_dl --bootstrap-fn bootstrap \
+            --log-writer-bool emit_durable_event --log-writer-bool emit \
             --baseline tools/s6_source_baseline.json --strict --no-slack \
             --zero-rule AT-11 --zero-rule AT-13 --zero-rule AT-14
           python -m pytest -q tests/contract/test_redaction_compliance.py tests/contract/test_rollover_durability.py

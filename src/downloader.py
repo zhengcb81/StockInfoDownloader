@@ -35,7 +35,6 @@ __all__ = [
     "DownloadRequest",
     "DownloadResult",
     "FailedDownloadLogger",
-    "FailedDownloadLogger",
     "LoadState",
     "Lock",
     "MappingManager",

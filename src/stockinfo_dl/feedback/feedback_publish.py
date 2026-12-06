@@ -7,6 +7,7 @@ import sqlite3
 from ..feedback.feedback_observation import filter_details
 from ..observability.entrypoint import bootstrap
 from ..observability.logger import DiagnosticArgumentParser
+from ..observability.logger import EntryOutcome
 from ..observability.logger import diagnostic_file_failed
 from ..observability.logger import diagnostic_notice
 from ..observability.logger import entry_logging
@@ -75,9 +76,10 @@ def _reconcile_report(root: Path | None) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     bootstrap()
     identity = establish_identity()
+    outcome = EntryOutcome()
     with machine_logging(), entry_logging("feedback-publish", identity, implementation_version(), state_root(),
-                                          console=False) as (logging_available, _):
-        return _main(argv, identity, logging_available)
+                                          console=False, outcome=outcome) as (logging_available, _):
+        return outcome.record(_main(argv, identity, logging_available))
 
 
 def _main(argv: list[str] | None, identity: tuple[str, str], logging_available: bool) -> int:

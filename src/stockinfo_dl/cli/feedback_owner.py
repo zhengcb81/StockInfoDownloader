@@ -12,7 +12,7 @@ from ..feedback.feedback_action_ledger import ActionLedger, ActionLedgerError, A
 from ..feedback.feedback_candidate_capture import CAPTURE, CAPTURE_DIR, CAPTURE_REF, IDENTITY, canonical_bytes, digest, repaired_candidate
 from ..feedback.feedback_files import native_path
 from ..feedback.feedback_publish import establish_identity, state_root
-from ..observability.logger import DiagnosticArgumentParser, diagnostic_file_failed, diagnostic_notice, entry_logging, log, machine_logging
+from ..observability.logger import DiagnosticArgumentParser, EntryOutcome, diagnostic_file_failed, diagnostic_notice, entry_logging, log, machine_logging
 from ..observability.entrypoint import bootstrap
 from ..observability.runtime_steps import implementation_version
 from ..feedback.feedback_observation import CHECK_CANDIDATE_IDENTITY, CHECK_ORDINARY_TASK, CHECK_RUN_SETTLEMENT, CHECK_STAGED_FETCH, ISSUE_VERIFIED_ID_MISSING, OWNER, SCHEMA_VERSION
@@ -363,9 +363,10 @@ class OwnerRuntime:
 def main(argv=None) -> int:
     bootstrap()
     identity = establish_identity()
+    outcome = EntryOutcome()
     with machine_logging(), entry_logging("feedback-owner", identity, implementation_version(), state_root(),
-                                          console=False) as (logging_available, _):
-        return _main(argv, identity, logging_available)
+                                          console=False, outcome=outcome) as (logging_available, _):
+        return outcome.record(_main(argv, identity, logging_available))
 
 
 def _main(argv, identity: tuple[str, str], logging_available: bool) -> int:

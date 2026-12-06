@@ -21,7 +21,8 @@ from ..feedback import observation_contract as fb
 from ..feedback.feedback_candidate_capture import capture_missing_identity
 from ..feedback.feedback_publish import RunReceipt, command_sink, establish_identity, state_root
 from ..observability.logger import (
-    DiagnosticArgumentParser as DiagnosticArgumentParser, diagnostic_file_failed as diagnostic_file_failed,
+    DiagnosticArgumentParser as DiagnosticArgumentParser, EntryOutcome,
+    diagnostic_file_failed as diagnostic_file_failed,
     diagnostic_notice as diagnostic_notice, entry_logging, legacy_cleanup_console, log, machine_logging,
     redact as redact, setup_config_logging,
 )
@@ -87,11 +88,12 @@ def _configure_command_log(config: dict[str, Any], identity: str) -> bool:
 def main(argv: Sequence[str] | None = None) -> int:
     bootstrap()
     identity = establish_identity()
+    outcome = EntryOutcome()
     with machine_logging(), entry_logging(
         "adapter", identity, implementation_version(), state_root(),
-        console=False, notice_on_parser_failure=False,
+        console=False, notice_on_parser_failure=False, outcome=outcome,
     ) as (logging_available, log_identity):
-        return _main(argv, identity, logging_available, log_identity)
+        return outcome.record(_main(argv, identity, logging_available, log_identity))
 
 
 def _main(
@@ -164,7 +166,7 @@ def _main(
     def _emit_budget(actual: str, disposition: str) -> None:
         if sink is None or feedback is None or budget is None or not sink.enabled:
             return
-        sink.emit(
+        emitted = sink.emit(
             fb.make_observation(
                 run_id=sink.run_id,
                 attempt_id=sink.attempt_id,
@@ -176,6 +178,11 @@ def _main(
                 version=ADAPTER_VERSION,
             )
         )
+        if not emitted:
+            log.warning(
+                "adapter_budget_observation_not_written run_id=%s step_id=%s actual=%s",
+                sink.run_id, feedback.step_id, actual,
+            )
 
     adapter: StockInfoCompanyWikiAdapter | None = None
     budget: ProviderAcquisitionBudget | None = None

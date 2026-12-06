@@ -17,9 +17,12 @@ _VALUE = r'''[^\s,;&"'<>]+'''
 # whitespace-indented continuations; the first unindented line belongs to the
 # surrounding diagnostic. Both physical newlines and repr/JSON-escaped newlines
 # are folded so wrapped headers cannot leak through a quoted message.
-_FOLD = r"(?:[ \t]*\r?\n[ \t]+|(?:\\r\\n|\\n|\r\n)[ \t]+)"
+_PHYS_FOLD = r"\r?\n[ \t]+"
+_FOLD = r"(?:[ \t]*\r?\n[ \t]+|(?:\\r\\n|\\n)[ \t]+)"
 _SEP = rf"(?:\s+(?={_QUOTED})|[ \t]+|{_FOLD})"
-_FOLDED_CONTINUATIONS = rf"(?:{_FOLD}[^\r\n]*)*"
+_FOLDED_CONTINUATIONS = (
+    r"""(?:[ \t]*\r?\n[ \t]+[^\r\n]*|(?:\\r\\n|\\n)[ \t]+(?:\\[^\r\n]|[^"'\r\n\\])*)*"""
+)
 _TOKEN = rf"(?:{_QUOTED}|{_VALUE}){_FOLDED_CONTINUATIONS}"
 _CREDENTIAL = re.compile(
     r"(?i)((?<![a-z0-9_-])(?:[a-z0-9_-]{1,64}[-_])?"
@@ -27,7 +30,29 @@ _CREDENTIAL = re.compile(
     r"\b[\"']?[ \t]*[:=]\s*)"
     rf"(?:(?:bearer|basic|token)\s+)?{_TOKEN}"
 )
-_COOKIE = re.compile(rf"""(?i)(\b(?:set-cookie|cookie)\b["']?[ \t]*:[ \t]*)(?:{_QUOTED}|[^\r\n]+)""")
+# Split cookie matching across structured key-values, quoted embedded headers,
+# and raw HTTP headers (including folded continuations and quoted cookie names)
+# so JSON containers stay valid and idempotent while raw headers never leak.
+_COOKIE_KV = re.compile(
+    r"""(?i)(["'](?:set-cookie|cookie)["'][ \t]*:[ \t]*)"""
+    r"""(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')"""
+)
+_COOKIE_IN_DQUOTE = re.compile(
+    r"""(?i)("[ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\[^\r\n]|[^"\\\r\n])*(?=")"""
+)
+_COOKIE_IN_SQUOTE = re.compile(
+    r"""(?i)('[ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\[^\r\n]|[^'\\\r\n])*(?=')"""
+)
+_COOKIE_LINE_VAL = (
+    r"""(?:[^"'\r\n\\]+|\\[^\r\n]"""
+    + r'|(?<=[:;= \t])"(?![ \t]*[,}\]])(?:\\[^\r\n]|[^"\\\r\n])*"'
+    + r"""|(?<=[:;= \t])'(?![ \t]*[,}\]])(?:\\[^\r\n]|[^'\\\r\n])*'"""
+    + r"""|["'](?![ \t]*(?:[,}\]]|$)))"""
+)
+_COOKIE_HEADER = re.compile(
+    rf"""(?i)((?<![a-z0-9_"'=-])(?:set-cookie|cookie)[ \t]*:[ \t]*)"""
+    rf"""(?:{_COOKIE_LINE_VAL}+(?:{_PHYS_FOLD}{_COOKIE_LINE_VAL}*)*|(?:{_PHYS_FOLD}{_COOKIE_LINE_VAL}*)+)"""
+)
 # Explicit auth headers always carry a credential, whatever scheme follows.
 _AUTH_HEADER = re.compile(
     rf"(?i)((?<![a-z0-9_-])(?:proxy-)?authorization[\"']?[ \t]*:[ \t]*)"
@@ -47,12 +72,21 @@ _URL_QUERY = re.compile(
     r"|client[_-]?secret|signature|credential|auth)=)[^&\s\"'<>]+"
 )
 # Userinfo is credential material on every URI scheme, not just HTTP(S).
-_URL_AUTHORITY = re.compile(r'''(?i)([a-z][a-z0-9+.-]*://)[^\s/@?"'<>]+@''')
+# Anchored and length-bounded on the scheme to guarantee linear-time scanning.
+_URL_AUTHORITY = re.compile(r'''(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}://)[^\s/@?"'<>]+@''')
+
+
+def _redact_cookie_kv(match: re.Match[str]) -> str:
+    quote = match.group(0)[-1]
+    return f"{match.group(1)}{quote}<redacted>{quote}"
 
 
 def redact(text: str) -> str:
     """Remove credential material from diagnostic and human/wire explanations."""
-    text = _COOKIE.sub(r"\g<1><redacted>", text)
+    text = _COOKIE_KV.sub(_redact_cookie_kv, text)
+    text = _COOKIE_IN_DQUOTE.sub(r"\g<1><redacted>", text)
+    text = _COOKIE_IN_SQUOTE.sub(r"\g<1><redacted>", text)
+    text = _COOKIE_HEADER.sub(r"\g<1><redacted>", text)
     text = _AUTH_HEADER.sub(r"\g<1><redacted>", text)
     text = _CREDENTIAL.sub(r"\g<1><redacted>", text)
     text = _AUTH_SCHEME.sub(r"\g<1><redacted>", text)

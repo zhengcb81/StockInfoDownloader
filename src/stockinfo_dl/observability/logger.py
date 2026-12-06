@@ -7,10 +7,11 @@ import logging
 import os
 from pathlib import Path, PureWindowsPath
 import sys
+import threading
 from typing import Any, Mapping, NoReturn
 
 from ..feedback.feedback_files import exclusive_file, native_path
-from .durable_log import emit as emit_durable_event
+from .durable_log import configured_log_dirs, emit as emit_durable_event
 from .redaction import redact
 
 _DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -171,6 +172,25 @@ def _legacy_alias(primary: logging.Logger) -> logging.Logger:
     return alias
 
 
+def _ancestor_has_stderr_handler(logger: logging.Logger) -> bool:
+    """Return True if an ancestor logger already writes directly to sys.stderr."""
+    if sys.stderr is None:
+        return False
+    parent = logger.parent
+    while isinstance(parent, logging.Logger):
+        for handler in parent.handlers:
+            if (
+                isinstance(handler, logging.StreamHandler)
+                and not isinstance(handler, logging.FileHandler)
+                and getattr(handler, "stream", None) is sys.stderr
+            ):
+                return True
+        if not parent.propagate:
+            break
+        parent = parent.parent
+    return False
+
+
 def setup_logger(
     name: str = _ROOT_LOGGER,
     level: str = "INFO",
@@ -184,7 +204,9 @@ def setup_logger(
     logger = logging.getLogger(name)
     numeric_level = getattr(logging, str(level).upper(), logging.INFO)
     logger.setLevel(numeric_level if isinstance(numeric_level, int) else logging.INFO)
-    logger.propagate = console
+    # Guard against duplicating console output into an ancestor stderr handler
+    # while keeping propagation intact for non-stderr collectors (e.g. caplog).
+    logger.propagate = console and not _ancestor_has_stderr_handler(logger)
     log_format = "[%(asctime)s] %(levelname)s %(name)s: %(message)s"
     timestamp_format = "%Y-%m-%d %H:%M:%S"
     target = native_path(Path(log_file).absolute()) if log_file else None
@@ -268,16 +290,27 @@ def legacy_cleanup_console():
         _remove_handler(log, handler)
 
 
+_machine_state = threading.local()
+
+
+def _in_machine_mode() -> bool:
+    return bool(getattr(_machine_state, "depth", 0) > 0)
+
+
 @contextmanager
 def machine_logging():
     """Use local sinks only during one JSON CLI invocation."""
+    alias = _legacy_alias(log)
     previous_handlers = list(log.handlers)
     level, propagate = log.level, log.propagate
+    alias_propagate = alias.propagate
     # Mutate the shared handler list in place: rebinding it would detach the
     # legacy alias and silently send machine output through stale sinks.
     log.handlers[:] = [logging.NullHandler()]
+    _machine_state.depth = getattr(_machine_state, "depth", 0) + 1
     try:
         log.propagate = False
+        alias.propagate = False
         # Embedded callers can intentionally attach a diagnostic console. Keep
         # that route on stderr without touching their original stream or copying
         # the downloader's automatic console handler into the machine command.
@@ -298,11 +331,13 @@ def machine_logging():
                     log.addHandler(console)
         yield
     finally:
+        _machine_state.depth = max(0, getattr(_machine_state, "depth", 1) - 1)
         for handler in list(log.handlers):
             _remove_handler(log, handler)
         log.handlers[:] = previous_handlers
         log.setLevel(level)
         log.propagate = propagate
+        alias.propagate = alias_propagate
 
 
 class DiagnosticArgumentParser(argparse.ArgumentParser):
@@ -321,44 +356,98 @@ def configure_diagnostic_log(target: Path, *, console: bool, identity: str) -> b
     return True
 
 
-def _emit_entry_event(stage: str, **fields: Any) -> None:
+class EntryOutcome:
+    """Mutable exit record passed into ``entry_logging`` by return-code CLIs."""
+
+    def __init__(self) -> None:
+        self.exit_code: int = 0
+        self.stage: str = "execution"
+        self.outcome: str | None = None
+
+    def record(
+        self, exit_code: int, *, stage: str = "execution", outcome: str | None = None,
+    ) -> int:
+        self.exit_code = exit_code
+        self.stage = stage
+        self.outcome = outcome
+        return exit_code
+
+
+def _emit_entry_event(stage: str, *, allow_stderr: bool = True, **fields: Any) -> bool:
     """Record one structured event when a durable channel is configured.
 
     With no configured channel the durable writer is a no-op, so an entry that
     does not opt in keeps its current behaviour byte for byte.
     """
-    emit_durable_event({"event": "entry", "stage": stage, **fields})
+    written = emit_durable_event(
+        {"event": "entry", "stage": stage, **fields},
+        allow_stderr=allow_stderr,
+    )
+    if not written and configured_log_dirs()[0] is not None:
+        log.warning(
+            "durable_event_unavailable stage=%s entry=%s",
+            stage,
+            fields.get("entry", "unknown"),
+        )
+    return written
 
 
 @contextmanager
 def entry_logging(
     entry: str, identity: tuple[str, str], version: str, root: Path, *,
     console: bool, notice_on_parser_failure: bool = True,
+    outcome: EntryOutcome | None = None,
 ):
     run_id, attempt_id = identity
     label = f"entry={entry} run_id={run_id} attempt_id={attempt_id} code_version={version}"
     setup_logger(console=console)
     available = configure_diagnostic_log(root / "logs" / f"{entry}.log", console=console, identity=label)
     log.info("entry_started stage=arguments")
-    _emit_entry_event("arguments", entry=entry, outcome="started", code_version=version)
+    # Emit any start/unavailable warning BEFORE yielding so machine-mode CLIs
+    # never emit warning chatter after their terminal JSON line on stderr.
+    _emit_entry_event("arguments", entry=entry, outcome="started", code_version=version, allow_stderr=True)
+    post_yield_stderr = console and not _in_machine_mode()
     try:
         yield available, label
     except SystemExit as exc:
         if exc.code == 2:
             log.warning("entry_refused stage=arguments exit_code=2", exc_info=True)
             _emit_entry_event(
-                "arguments", entry=entry, outcome="refused", exit_code=2, code_version=version,
+                "arguments", entry=entry, outcome="refused", exit_code=2,
+                code_version=version, allow_stderr=post_yield_stderr,
             )
             if notice_on_parser_failure and (not available or diagnostic_file_failed()):
                 diagnostic_notice(identity)
-        elif exc.code == 0:
+        elif exc.code in (0, None):
             log.info("entry_finished stage=arguments exit_code=0")
             _emit_entry_event(
-                "arguments", entry=entry, outcome="finished", exit_code=0, code_version=version,
+                "arguments", entry=entry, outcome="finished", exit_code=0,
+                code_version=version, allow_stderr=post_yield_stderr,
+            )
+        else:
+            code = exc.code if isinstance(exc.code, int) else 1
+            _emit_entry_event(
+                "execution", entry=entry, outcome="failed", exit_code=code,
+                code_version=version, allow_stderr=post_yield_stderr,
             )
         raise
+    except BaseException as exc:
+        _emit_entry_event(
+            "execution", entry=entry, outcome="failed", error_type=type(exc).__name__,
+            code_version=version, allow_stderr=post_yield_stderr,
+        )
+        raise
     else:
-        _emit_entry_event("arguments", entry=entry, outcome="finished", code_version=version)
+        exit_code = outcome.exit_code if outcome is not None else 0
+        stage = outcome.stage if outcome is not None else "execution"
+        resolved = (
+            (outcome.outcome if outcome is not None else None)
+            or ("finished" if exit_code == 0 else "refused" if exit_code == 2 else "failed")
+        )
+        _emit_entry_event(
+            stage, entry=entry, outcome=resolved, exit_code=exit_code,
+            code_version=version, allow_stderr=post_yield_stderr,
+        )
 
 
 def diagnostic_notice(identity: tuple[str, str]) -> None:

@@ -59,12 +59,18 @@ class ActionObservation:
             base["parent_step_id"] = self.parent_step_id
         return base
 
-    def begin(self) -> None:
-        self._sink.emit(make_observation(**{
+    def begin(self) -> bool:
+        emitted = self._sink.emit(make_observation(**{
             **self._base, "check_id": CHECK_ACTION_STARTED,
             "expected": "started", "actual": "started", "disposition": "expected",
             "terminal_check_id": self.check_id,
         }))
+        if not emitted and self._sink.enabled:
+            log.warning(
+                "action_observation_begin_failed run_id=%s step_id=%s",
+                self._sink.run_id, self.step_id,
+            )
+        return emitted
 
     def __enter__(self) -> "ActionObservation":
         self.begin()
@@ -79,11 +85,11 @@ class ActionObservation:
         evidence_ref: str | None = None,
         details: Mapping[str, Any] | None = None,
         refusal_code: str | None = None,
-    ) -> None:
+    ) -> bool:
         if self.finished:
-            return
+            return True
         details_ref = self._sink.write_details(self.step_id, details) if details else None
-        self._sink.emit(
+        emitted = self._sink.emit(
             make_observation(
                 **self._base,
                 actual=actual,
@@ -94,8 +100,14 @@ class ActionObservation:
                 refusal_code=refusal_code,
             )
         )
+        if not emitted and self._sink.enabled:
+            log.warning(
+                "action_observation_finish_failed run_id=%s step_id=%s actual=%s",
+                self._sink.run_id, self.step_id, actual,
+            )
         self.actual = actual
         self.finished = True
+        return emitted
 
     def __exit__(self, exc_type, exc, tb) -> None:
         if not self.finished:
