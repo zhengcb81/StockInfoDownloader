@@ -111,6 +111,10 @@ def test_financial_prose_is_not_over_redacted(prose: str):
         '"' + "a-" * 8000 + 'x"',
         'Cookie: "' + "a" * 8000,
         "Cookie: " + "a=1\r\n  " * 2000,
+        '"Cookie:' + " " * 8000,
+        "'Cookie:" + " " * 8000,
+        '"Set-Cookie:' + " " * 8000,
+        "Authorization:" + " " * 8000,
     ],
 )
 def test_redaction_runs_in_linear_time_without_redos(payload: str):

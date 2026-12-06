@@ -38,10 +38,10 @@ _COOKIE_KV = re.compile(
     r"""(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')"""
 )
 _COOKIE_IN_DQUOTE = re.compile(
-    r"""(?i)("[ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\[^\r\n]|[^"\\\r\n])*(?=")"""
+    r"""(?i)("[ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\[^\r\n]|[^"\\\r\n \t])(?:\\[^\r\n]|[^"\\\r\n])*(?=")"""
 )
 _COOKIE_IN_SQUOTE = re.compile(
-    r"""(?i)('[ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\[^\r\n]|[^'\\\r\n])*(?=')"""
+    r"""(?i)('[ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:\\[^\r\n]|[^'\\\r\n \t])(?:\\[^\r\n]|[^'\\\r\n])*(?=')"""
 )
 _COOKIE_LINE_VAL = (
     r"""(?:[^"'\r\n\\]+|\\[^\r\n]"""
@@ -54,9 +54,10 @@ _COOKIE_HEADER = re.compile(
     rf"""(?:{_COOKIE_LINE_VAL}+(?:{_PHYS_FOLD}{_COOKIE_LINE_VAL}*)*|(?:{_PHYS_FOLD}{_COOKIE_LINE_VAL}*)+)"""
 )
 # Explicit auth headers always carry a credential, whatever scheme follows.
+_FOLD_AFTER_WS = r"(?:(?:\r?\n|\\r\\n|\\n)[ \t]+)"
 _AUTH_HEADER = re.compile(
     rf"(?i)((?<![a-z0-9_-])(?:proxy-)?authorization[\"']?[ \t]*:[ \t]*)"
-    rf"(?:{_FOLD})?(?:(?:bearer|basic|token){_SEP})?{_TOKEN}"
+    rf"(?:{_FOLD_AFTER_WS})?(?:(?:bearer|basic|token){_SEP})?{_TOKEN}"
 )
 # A scheme outside a header needs a credential-shaped value: at least twelve
 # characters including a digit or symbol, so prose such as "Basic earnings"
