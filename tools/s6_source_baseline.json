@@ -37,16 +37,16 @@
     "src/stockinfo_dl/feedback/observation_contract.py:OPTIONAL_FIELDS": "a1bc80551dfb9eb70860e1a6b23beff047cae81cc9ee41e89dde884317b72695",
     "src/stockinfo_dl/feedback/observation_contract.py:REQUIRED_FIELDS": "7e2c8a79a6393d792502c1d3491357f0a6ddd0e7bca979f4bbe698743c0f67f4",
     "src/stockinfo_dl/feedback/observation_contract.py:_REF_PATTERN": "db3785093551805a0f43a69101b0fe89f3b85d4eeb275bb4a7b4cc9dac5bb38f",
-    "src/stockinfo_dl/observability/durable_log.py:_TRANSIENT_ERRNOS": "656c76eccdede19cb3f8f2c907a637dae1930f9fbdadaa5ef0128cf911a379fe",
+    "src/stockinfo_dl/observability/durable_log.py:_TRANSIENT_ERRNOS": "3ac02bc745174aca7fb91aab089d91d8764accc1004cc2dd82fce4183571fc88",
     "src/stockinfo_dl/observability/durable_log.py:_TRANSIENT_WINERRORS": "7c92095c18bf640d7c7facb5113338853ad176723ea399e1862d3eeabc482410",
     "src/stockinfo_dl/observability/log_probe.py:_EXIT_CODES": "f30294dd150d581856fe4396fa0d39a80f32d988a7d49074a919a208430304ea",
-    "src/stockinfo_dl/observability/logger.py:_AUTH_HEADER": "2e8b1f5df234788e46b5a89aaf66dd4407f7404ce988efde1b8a4f229b39f4bc",
-    "src/stockinfo_dl/observability/logger.py:_AUTH_SCHEME": "bad754c902c206a65c2a7f0709c4c9ac36e6557ad98b73fed18a03790163a51c",
-    "src/stockinfo_dl/observability/logger.py:_COOKIE": "b722f679a3df962f5a2cd10a11a2885d41b61f23e62f8f652b9ecb9da882a7c0",
-    "src/stockinfo_dl/observability/logger.py:_CREDENTIAL": "28a7a6ed72038751854644b567d1a7021945e6517ef9767ad6bffb9a2bfcb511",
-    "src/stockinfo_dl/observability/logger.py:_KEY_PREFIX": "73fdf2c44706e45b82f16bbb97bc542b200bf4f6ca4e35a91ec6484919306ef8",
-    "src/stockinfo_dl/observability/logger.py:_URL_AUTHORITY": "42bf41d935631a60f0478dcdc7affc279bff4a6af98da87bf42762fb1adbc4dc",
-    "src/stockinfo_dl/observability/logger.py:_URL_QUERY": "a09a79a4ffed272e5489b5b79b48548659be63b448603cd47293b8272e82bc35",
+    "src/stockinfo_dl/observability/redaction.py:_AUTH_HEADER": "2e8b1f5df234788e46b5a89aaf66dd4407f7404ce988efde1b8a4f229b39f4bc",
+    "src/stockinfo_dl/observability/redaction.py:_AUTH_SCHEME": "bad754c902c206a65c2a7f0709c4c9ac36e6557ad98b73fed18a03790163a51c",
+    "src/stockinfo_dl/observability/redaction.py:_COOKIE": "b722f679a3df962f5a2cd10a11a2885d41b61f23e62f8f652b9ecb9da882a7c0",
+    "src/stockinfo_dl/observability/redaction.py:_CREDENTIAL": "28a7a6ed72038751854644b567d1a7021945e6517ef9767ad6bffb9a2bfcb511",
+    "src/stockinfo_dl/observability/redaction.py:_KEY_PREFIX": "73fdf2c44706e45b82f16bbb97bc542b200bf4f6ca4e35a91ec6484919306ef8",
+    "src/stockinfo_dl/observability/redaction.py:_URL_AUTHORITY": "42bf41d935631a60f0478dcdc7affc279bff4a6af98da87bf42762fb1adbc4dc",
+    "src/stockinfo_dl/observability/redaction.py:_URL_QUERY": "a09a79a4ffed272e5489b5b79b48548659be63b448603cd47293b8272e82bc35",
     "src/stockinfo_dl/ports/acquisition_budget.py:_REQUIRED_PAYLOAD_FIELDS": "7a4bcebd4bb8e7eab20a6afe2bb6eed3354504535d030104ea6a982b18912f78"
   },
   "cycle_metrics": {
@@ -62,7 +62,7 @@
       "signal": "shared-context-variable:_steps"
     }
   ],
-  "internal_import_edges": 179,
+  "internal_import_edges": 181,
   "schema": "s6-static-baseline/2",
   "source_files": [
     "main.py",
@@ -148,6 +148,7 @@
     "src/stockinfo_dl/observability/entrypoint.py",
     "src/stockinfo_dl/observability/log_probe.py",
     "src/stockinfo_dl/observability/logger.py",
+    "src/stockinfo_dl/observability/redaction.py",
     "src/stockinfo_dl/observability/runtime_steps.py",
     "src/stockinfo_dl/ports/__init__.py",
     "src/stockinfo_dl/ports/acquisition_budget.py",

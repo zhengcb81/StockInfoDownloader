@@ -15,7 +15,7 @@ from typing import Sequence
 
 from .durable_log import ENV_FALLBACK_DIR, ENV_LOG_DIR, EVENT_FILE, DurableJsonlLog
 from .entrypoint import bootstrap
-from .logger import redact
+from .redaction import redact
 
 PROBE_EVENT = "diagnostic-channel-probe"
 _EXIT_CODES = {"ok": 0, "refused": 3}

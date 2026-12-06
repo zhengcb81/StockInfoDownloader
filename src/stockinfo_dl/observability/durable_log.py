@@ -24,7 +24,7 @@ import time
 from typing import Any, Callable, Mapping
 
 from ..feedback.feedback_files import exclusive_file, native_path
-from .logger import redact
+from .redaction import redact
 
 DEFAULT_MAX_BYTES = 1024 * 1024
 DEFAULT_BACKUP_COUNT = 20

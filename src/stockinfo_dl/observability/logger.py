@@ -6,11 +6,12 @@ from copy import copy
 import logging
 import os
 from pathlib import Path, PureWindowsPath
-import re
 import sys
 from typing import Any, Mapping, NoReturn
 
 from ..feedback.feedback_files import exclusive_file, native_path
+from .durable_log import emit as emit_durable_event
+from .redaction import redact
 
 _DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 _DEFAULT_BACKUP_COUNT = 5
@@ -18,54 +19,6 @@ _DEFAULT_BACKUP_COUNT = 5
 # forwarding alias so existing consumers keep capturing the same records.
 _ROOT_LOGGER = "stockinfo_dl"
 _LEGACY_LOGGER = "stock_downloader"
-_QUOTED = r"""(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')"""
-_VALUE = r'''[^\s,;&"'<>]+'''
-# A credential that was folded by a line-oriented writer still owns its
-# whitespace-indented continuations; the first unindented line belongs to the
-# surrounding diagnostic. Both physical newlines and repr/JSON-escaped newlines
-# are folded so wrapped headers cannot leak through a quoted message.
-_FOLD = r"(?:[ \t]*\r?\n[ \t]+|(?:\\r\\n|\\n|\r\n)[ \t]+)"
-_SEP = rf"(?:\s+(?={_QUOTED})|[ \t]+|{_FOLD})"
-_FOLDED_CONTINUATIONS = rf"(?:{_FOLD}[^\r\n]*)*"
-_TOKEN = rf"(?:{_QUOTED}|{_VALUE}){_FOLDED_CONTINUATIONS}"
-_CREDENTIAL = re.compile(
-    r"(?i)((?<![a-z0-9_-])(?:[a-z0-9_-]{1,64}[-_])?"
-    r"(?:authorization|api[-_]?key|secret|token|password|credential|signature)"
-    r"\b[\"']?[ \t]*[:=]\s*)"
-    rf"(?:(?:bearer|basic|token)\s+)?{_TOKEN}"
-)
-_COOKIE = re.compile(rf"""(?i)(\b(?:set-cookie|cookie)\b["']?[ \t]*:[ \t]*)(?:{_QUOTED}|[^\r\n]+)""")
-# Explicit auth headers always carry a credential, whatever scheme follows.
-_AUTH_HEADER = re.compile(
-    rf"(?i)((?<![a-z0-9_-])(?:proxy-)?authorization[\"']?[ \t]*:[ \t]*)"
-    rf"(?:{_FOLD})?(?:(?:bearer|basic|token){_SEP})?{_TOKEN}"
-)
-# A scheme outside a header needs a credential-shaped value: at least twelve
-# characters including a digit or symbol, so prose such as "Basic earnings"
-# stays untouched while every synthetic/base64 token is still removed.
-_SCHEME_VALUE = r"(?=[A-Za-z0-9._~+/=-]*[\d._~+/=-])[A-Za-z0-9._~+/=-]{12,}"
-_AUTH_SCHEME = re.compile(rf"(?i)(\b(?:bearer|basic){_SEP})(?:{_SCHEME_VALUE}|{_QUOTED}){_FOLDED_CONTINUATIONS}")
-# GitHub tokens exist for five principal families; one prefix is not enough.
-_KEY_PREFIX = re.compile(r"(?i)(?<![a-z0-9_])(?:sk-|tvly-|gh[pousr]_|AIza)[a-z0-9_-]{8,}")
-# Only credential-bearing query keys are replaced; a benign URL keeps its
-# parameters (B02), unlike the previous whole-query replacement.
-_URL_QUERY = re.compile(
-    r"(?i)([?&](?:api[_-]?key|apikey|access[_-]?token|token|password|secret"
-    r"|client[_-]?secret|signature|credential|auth)=)[^&\s\"'<>]+"
-)
-# Userinfo is credential material on every URI scheme, not just HTTP(S).
-_URL_AUTHORITY = re.compile(r'''(?i)([a-z][a-z0-9+.-]*://)[^\s/@?"'<>]+@''')
-
-
-def redact(text: str) -> str:
-    """Remove credential material from diagnostic and human/wire explanations."""
-    text = _COOKIE.sub(r"\g<1><redacted>", text)
-    text = _AUTH_HEADER.sub(r"\g<1><redacted>", text)
-    text = _CREDENTIAL.sub(r"\g<1><redacted>", text)
-    text = _AUTH_SCHEME.sub(r"\g<1><redacted>", text)
-    text = _KEY_PREFIX.sub("<redacted>", text)
-    text = _URL_AUTHORITY.sub(r"\g<1><redacted>@", text)
-    return _URL_QUERY.sub(r"\g<1><redacted>", text)
 
 
 class _SafeFormatter(logging.Formatter):
@@ -368,6 +321,15 @@ def configure_diagnostic_log(target: Path, *, console: bool, identity: str) -> b
     return True
 
 
+def _emit_entry_event(stage: str, **fields: Any) -> None:
+    """Record one structured event when a durable channel is configured.
+
+    With no configured channel the durable writer is a no-op, so an entry that
+    does not opt in keeps its current behaviour byte for byte.
+    """
+    emit_durable_event({"event": "entry", "stage": stage, **fields})
+
+
 @contextmanager
 def entry_logging(
     entry: str, identity: tuple[str, str], version: str, root: Path, *,
@@ -378,16 +340,25 @@ def entry_logging(
     setup_logger(console=console)
     available = configure_diagnostic_log(root / "logs" / f"{entry}.log", console=console, identity=label)
     log.info("entry_started stage=arguments")
+    _emit_entry_event("arguments", entry=entry, outcome="started", code_version=version)
     try:
         yield available, label
     except SystemExit as exc:
         if exc.code == 2:
             log.warning("entry_refused stage=arguments exit_code=2", exc_info=True)
+            _emit_entry_event(
+                "arguments", entry=entry, outcome="refused", exit_code=2, code_version=version,
+            )
             if notice_on_parser_failure and (not available or diagnostic_file_failed()):
                 diagnostic_notice(identity)
         elif exc.code == 0:
             log.info("entry_finished stage=arguments exit_code=0")
+            _emit_entry_event(
+                "arguments", entry=entry, outcome="finished", exit_code=0, code_version=version,
+            )
         raise
+    else:
+        _emit_entry_event("arguments", entry=entry, outcome="finished", code_version=version)
 
 
 def diagnostic_notice(identity: tuple[str, str]) -> None:
