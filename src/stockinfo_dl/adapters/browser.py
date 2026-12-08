@@ -11,6 +11,7 @@ from .browser_file_transfer import download_file
 from .browser_pagination import get_current_page_info, turn_page
 from ..domain import constants as C
 from ..domain.exceptions import BrowserError
+from ..domain.settings import DEFAULT_ENDPOINTS
 from ..observability.logger import log
 
 # Playwright is an optional runtime dependency; keep its import last so the
@@ -76,10 +77,8 @@ class PlaywrightBrowser:
             # ``cninfo.com.cn`` is not used by any actual request and often
             # fails to resolve (Akamai CDN routing quirk); treat it as
             # best-effort and warn rather than kill browser initialisation.
-            _CRITICAL_HOSTS = ("www.cninfo.com.cn", "static.cninfo.com.cn")
-            _OPTIONAL_HOSTS = ("cninfo.com.cn",)
             resolver_rules = []
-            for host in _CRITICAL_HOSTS:
+            for host in DEFAULT_ENDPOINTS.critical_hosts:
                 try:
                     ip = _socket.getaddrinfo(host, 443)[0][4][0]
                 except OSError as exc:
@@ -87,7 +86,7 @@ class PlaywrightBrowser:
                         f"critical cninfo host unresolved: {host} ({exc})"
                     ) from exc
                 resolver_rules.append(f"MAP {host} {ip}")
-            for host in _OPTIONAL_HOSTS:
+            for host in DEFAULT_ENDPOINTS.optional_hosts:
                 try:
                     ip = _socket.getaddrinfo(host, 443)[0][4][0]
                     resolver_rules.append(f"MAP {host} {ip}")
@@ -103,7 +102,7 @@ class PlaywrightBrowser:
                 viewport={"width": 1920, "height": 1080},
                 accept_downloads=True,
                 extra_http_headers={
-                    "Referer": C.BASE_URL,
+                    "Referer": DEFAULT_ENDPOINTS.base_url,
                     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 },

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from ..domain import constants as C
 from ..feedback.feedback_files import atomic_text, native_path
 from ..feedback.feedback_observation import cninfo_announcement_ref
 
@@ -38,11 +39,11 @@ def _public_links(published: dict[str, Any], code: str, document: str) -> bool:
         )
         if (
             source.scheme != "https"
-            or source.netloc != "www.cninfo.com.cn"
+            or source.netloc != C.CNINFO_HOST
             or source.fragment
-            or source.path != "/new/disclosure/detail"
+            or source.path != C.DETAIL_PAGE_PATH
             or transport.scheme != "https"
-            or transport.netloc != "static.cninfo.com.cn"
+            or transport.netloc != C.CNINFO_STATIC_HOST
             or transport.query
             or transport.fragment
         ):

@@ -11,7 +11,7 @@ from . import constants as C
 from .report_metadata import report_metadata
 from .transport_states import LoadState
 
-DETAIL_PAGE_BASE = C.BASE_URL + "/new/disclosure/detail"
+DETAIL_PAGE_BASE = C.DETAIL_PAGE_BASE
 
 class CninfoApiError(RuntimeError):
     """Typed error carrying stable ``error_code`` + ``retryable`` for upstream
@@ -351,7 +351,7 @@ def _parse_row(record: dict) -> CninfoAnnouncement | None:
     # official detail query use China disclosure time (UTC+08:00).
     dt = datetime.fromtimestamp(announcement_time_ms / 1000.0, tz=timezone(timedelta(hours=8)))
     filing_date = dt.date().isoformat()
-    transport_url = f"https://static.cninfo.com.cn/{adjunct_url.lstrip('/')}"
+    transport_url = f"{C.STATIC_BASE_URL}/{adjunct_url.lstrip('/')}"
     # detail URL: human-openable official detail page on www.cninfo.com.cn
     detail_time = dt.strftime("%Y-%m-%d %H:%M")
     detail_url = (

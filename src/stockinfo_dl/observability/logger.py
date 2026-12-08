@@ -10,7 +10,7 @@ import sys
 import threading
 from typing import Any, Mapping, NoReturn
 
-from ..feedback.feedback_files import exclusive_file, native_path
+from ..domain.atomic_io import exclusive_file, native_path
 from .durable_log import configured_log_dirs, emit as emit_durable_event
 from .redaction import redact
 

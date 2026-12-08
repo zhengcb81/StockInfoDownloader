@@ -151,11 +151,12 @@ jobs:
           python -m pip install ruff==0.15.18 mypy==1.19.0
           python -m ruff check --no-cache src main.py tests tools
           python -m compileall -q src
-          python -m mypy --python-version 3.10 src/stockinfo_dl
+          python -m mypy --python-version 3.10 src/stockinfo_dl tools/run_offline_ci.py
       - name: Verify the shared engineering gates
         if: runner.os == 'Linux'
         run: |
           python -m tools.anti_trick_gate_spec verify-manifest --spec-dir tools/anti_trick_gate_spec --expected-version 2.0.0
+          python -m tools.anti_trick_gate_spec ci-contract --root . --config ci_contract.json
           python -m tools.anti_trick_gate_spec scan --root . --pyproject pyproject.toml \
             --source src --source main.py \
             --storage src/stockinfo_dl/feedback/feedback_action_ledger.py \

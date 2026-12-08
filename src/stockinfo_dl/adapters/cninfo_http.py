@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 from http.client import IncompleteRead
 import json
+import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -15,13 +16,14 @@ import urllib.error
 import urllib.request
 
 from ..domain import constants as C
+from ..domain.atomic_io import native_path, replace_file
 from ..domain.cninfo_records import CninfoApiError
-from ..feedback.feedback_files import native_path, replace_file
+from ..domain.settings import DEFAULT_ENDPOINTS
 from ..observability.runtime_steps import checkpoint
 from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquisitionBudget
 
-ANNOUNCEMENT_API_ENDPOINT = C.BASE_URL + "/new/hisAnnouncement/query"
-TRANSPORT_HOSTS = frozenset({"static.cninfo.com.cn", "www.cninfo.com.cn"})
+ANNOUNCEMENT_API_ENDPOINT = DEFAULT_ENDPOINTS.announcement_api_url
+TRANSPORT_HOSTS = DEFAULT_ENDPOINTS.transport_hosts
 _READ_CHUNK_BYTES = 64 * 1024
 _PDF_MAGIC = b"%PDF-"
 
@@ -91,7 +93,7 @@ class CninfoHttpTransport:
                 headers={
                     "User-Agent": self._user_agent,
                     "Accept": "application/pdf,*/*",
-                    "Referer": "https://www.cninfo.com.cn/new/disclosure/detail",
+                    "Referer": DEFAULT_ENDPOINTS.detail_page_base,
                 },
                 method="GET",
             )
@@ -117,6 +119,8 @@ class CninfoHttpTransport:
                     ) as stream:
                         part_path = Path(stream.name)
                         integrity = self._copy_response(response, stream, budget)
+                        stream.flush()
+                        os.fsync(stream.fileno())
             except urllib.error.HTTPError as exc:
                 checkpoint("pdf-transport", "headers_received", sent="sent", http_status=exc.code)
                 raise CninfoApiError(
@@ -204,7 +208,7 @@ class CninfoHttpTransport:
                 "User-Agent": self._user_agent,
                 "Accept": "application/json, text/plain, */*",
                 "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-                "Referer": "https://www.cninfo.com.cn/",
+                "Referer": DEFAULT_ENDPOINTS.base_referer_url,
             },
         )
         try:
@@ -297,7 +301,7 @@ class CninfoHttpTransport:
                 "Accept": "application/json, text/plain, */*",
                 "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
                 "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "Referer": "https://www.cninfo.com.cn/new/disclosure/stock",
+                "Referer": DEFAULT_ENDPOINTS.stock_page_base,
                 "X-Requested-With": "XMLHttpRequest",
             },
         )

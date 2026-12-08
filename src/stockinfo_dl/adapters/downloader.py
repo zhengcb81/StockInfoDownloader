@@ -26,7 +26,7 @@ from ..domain.transport_states import LoadState
 # Compatibility for existing imports of the downloader's former helpers.
 # These are deliberately re-exported (`X as X`) for the legacy module surface.
 from threading import Lock as Lock
-from ..feedback.feedback_files import atomic_text as atomic_text, exclusive_file as exclusive_file, native_path as native_path
+from ..domain.atomic_io import atomic_text as atomic_text, exclusive_file as exclusive_file, native_path as native_path
 from ..observability.logger import redact as redact
 
 

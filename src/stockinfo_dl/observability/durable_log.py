@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
-from ..feedback.feedback_files import exclusive_file, native_path
+from ..domain.atomic_io import exclusive_file, native_path
 from .redaction import redact
 
 DEFAULT_MAX_BYTES = 1024 * 1024

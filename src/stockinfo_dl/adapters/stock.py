@@ -3,7 +3,7 @@ from typing import Optional
 
 import requests
 
-from ..domain.constants import STOCK_NAME_API_TEMPLATE
+from ..domain.constants import STOCK_DIRECTORY_URL, STOCK_NAME_API_TEMPLATE
 from ..observability.logger import log
 from ..domain.string_utils import standardize_stock_code
 
@@ -56,7 +56,7 @@ def _get_from_tencent(stock_code: str) -> Optional[str]:
 def _get_from_cninfo(stock_code: str) -> Optional[str]:
     """Fetch stock name from cninfo API."""
     try:
-        url = "https://www.cninfo.com.cn/new/data/szse_stock.json"
+        url = STOCK_DIRECTORY_URL
         resp = requests.get(url, timeout=10)
         resp.raise_for_status()
         data = resp.json()

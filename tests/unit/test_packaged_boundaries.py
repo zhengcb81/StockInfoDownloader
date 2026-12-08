@@ -83,7 +83,7 @@ def test_browser_compatible_orgid_uses_same_http_owner(tmp_path):
 
 def test_only_an_implicitly_missing_config_can_use_defaults(tmp_path):
     config = tmp_path / "nonexistent.json"
-    assert load_config(str(config))["download"]["max_pages"] > 0
+    assert load_config(str(config))["max_retries"] > 0
     with pytest.raises(ConfigError, match="not found"):
         load_config(str(config), required=True)
 

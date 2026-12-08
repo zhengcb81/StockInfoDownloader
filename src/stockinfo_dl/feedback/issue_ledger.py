@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..domain.atomic_io import atomic_text
 from .observation_contract import is_safe_ref
 from pathlib import Path
 from typing import Any
@@ -64,11 +65,9 @@ class IssueLedger:
         if entry in card["runs"]:
             return False
         card["runs"].append(entry)  # first evidence is never overwritten
-        self.directory.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(card, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        payload = json.dumps(card, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        with atomic_text(path) as stream:
+            stream.write(payload)
         return True
 
     def cards(self) -> list[dict[str, Any]]:

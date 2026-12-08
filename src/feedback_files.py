@@ -2,6 +2,7 @@
 
 from .stockinfo_dl.feedback.feedback_files import (
     NamedTemporaryFile,
+    atomic_bytes,
     atomic_text,
     exclusive_file,
     native_path,
@@ -10,6 +11,7 @@ from .stockinfo_dl.feedback.feedback_files import (
 )
 __all__ = [
     "NamedTemporaryFile",
+    "atomic_bytes",
     "atomic_text",
     "exclusive_file",
     "native_path",

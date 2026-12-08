@@ -6,8 +6,8 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from ..domain import constants as C
+from ..domain.atomic_io import native_path, replace_file
 from ..domain.exceptions import BrowserDownloadError
-from ..feedback.feedback_files import native_path, replace_file
 from ..observability.logger import log
 from ..observability.runtime_steps import checkpoint, exception_types
 

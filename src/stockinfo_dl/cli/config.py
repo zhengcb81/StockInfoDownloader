@@ -1,25 +1,20 @@
-"""Configuration loader — reads JSON config with sensible defaults."""
+"""Configuration loader — reads JSON config with typed validation and defaults."""
 import json
 from pathlib import Path
 from typing import Any, Dict, List
 
-from ..domain import constants as C
 from ..domain.exceptions import ConfigError
+from ..domain.settings import SidSettings
 from ..observability.logger import log
 
 
-def load_config(config_path: str = "config.json", *, required: bool = False) -> Dict[str, Any]:
-    """Load configuration from a JSON file.
-
-    Returns a dict with all expected keys populated with defaults if missing.
-    Raises ConfigError if the file exists but cannot be parsed.
-    """
+def _read_raw_config(config_path: str, *, required: bool) -> Dict[str, Any] | None:
     path = Path(config_path)
     if not path.exists():
         if required:
             raise ConfigError(f"Config file not found: {config_path}")
         log.warning(f"Config file not found: {config_path}, using defaults")
-        return default_config()
+        return None
 
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -29,39 +24,34 @@ def load_config(config_path: str = "config.json", *, required: bool = False) -> 
 
     if not isinstance(raw, dict):
         raise ConfigError("Config file must contain a JSON object")
+    return raw
+
+
+def load_settings(config_path: str = "config.json", *, required: bool = False) -> SidSettings:
+    """Load and validate typed :class:`SidSettings` from a JSON file."""
+    raw = _read_raw_config(config_path, required=required)
+    if raw is None:
+        return SidSettings()
+    return SidSettings.from_mapping(raw)
+
+
+def load_config(config_path: str = "config.json", *, required: bool = False) -> Dict[str, Any]:
+    """Load configuration from a JSON file.
+
+    Returns a dict with all active keys populated with defaults if missing.
+    Legacy user keys present in the file are preserved for backward
+    compatibility, while dead keys are no longer injected into defaults.
+    Raises ConfigError if the file exists but cannot be parsed or validated.
+    """
+    raw = _read_raw_config(config_path, required=required)
+    if raw is None:
+        return default_config()
     return _merge_defaults(raw)
 
 
 def default_config() -> Dict[str, Any]:
-    """Return default configuration."""
-    return {
-        "save_dir": C.DEFAULT_SAVE_DIR,
-        "headless": True,
-        "max_retries": 3,
-        "timeout_seconds": 180,
-        "browser": {"strategy": "playwright", "headless": True},
-        "download": {
-            "max_pages": 5,
-            # Discovery-only optional page cap for the company-wiki CNINFO
-            # adapter.  ``None`` reads the configured window to the end
-            # (SID-G03); the legacy browser ``max_pages`` above is untouched.
-            "discovery_max_pages": None,
-            "download_delay": 0.5,
-        },
-        "anti_crawler": {
-            "enabled": True,
-            "base_delay": 1.0,
-            "random_delay_range": list(C.DEFAULT_DELAY_RANGE),
-        },
-        "logging": {
-            "level": "INFO",
-            "log_to_file": True,
-            "log_file": f"{C.DEFAULT_LOG_DIR}/downloader.log",
-        },
-        "pages": [],
-        "companies": [],
-        "test_cases": [],
-    }
+    """Return default configuration with active keys only."""
+    return SidSettings().to_dict()
 
 
 def load_companies(path: str) -> List[Dict[str, str]]:
@@ -105,13 +95,6 @@ def load_companies(path: str) -> List[Dict[str, str]]:
 
 
 def _merge_defaults(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Merge user config over defaults."""
-    defaults = default_config()
-    merged = {**defaults, **raw}
-
-    # Deep merge nested dicts
-    for key in ("browser", "download", "anti_crawler", "logging"):
-        if key in raw and isinstance(raw[key], dict):
-            merged[key] = {**defaults.get(key, {}), **raw[key]}
-
-    return merged
+    """Validate and merge user config over active defaults."""
+    settings = SidSettings.from_mapping(raw)
+    return settings.to_dict(extras=raw)
