@@ -19,8 +19,15 @@ from src.stockinfo_dl.feedback import observation_contract as fb
 from src.stockinfo_dl.feedback.issue_ledger import IssueLedger
 
 
-def _patch_flaky_replace(monkeypatch, *, winerror: int, fail_count: int):
-    """Simulate transient Windows sharing/lock errors on os.replace."""
+def _patch_flaky_replace(
+    monkeypatch,
+    *,
+    winerror: int | None,
+    fail_count: int,
+    error_cls: type[OSError] = PermissionError,
+    events: list[str] | None = None,
+):
+    """Simulate transient or non-retryable errors on os.replace."""
     real_replace = os.replace
     attempts = 0
     delays: list[float] = []
@@ -28,9 +35,12 @@ def _patch_flaky_replace(monkeypatch, *, winerror: int, fail_count: int):
     def flaky_replace(source, destination):
         nonlocal attempts
         attempts += 1
+        if events is not None:
+            events.append("replace")
         if attempts <= fail_count:
-            err = PermissionError(f"transient winerror={winerror}")
-            setattr(err, "winerror", winerror)
+            err = error_cls(f"replace error winerror={winerror}")
+            if winerror is not None:
+                setattr(err, "winerror", winerror)
             raise err
         real_replace(source, destination)
 
@@ -39,12 +49,14 @@ def _patch_flaky_replace(monkeypatch, *, winerror: int, fail_count: int):
     return lambda: (attempts, list(delays))
 
 
-def _spy_fsync(monkeypatch) -> list[int]:
+def _spy_fsync(monkeypatch, *, events: list[str] | None = None) -> list[int]:
     fds: list[int] = []
     real_fsync = os.fsync
 
     def record_fsync(fd: int) -> None:
         fds.append(fd)
+        if events is not None:
+            events.append("fsync")
         real_fsync(fd)
 
     monkeypatch.setattr(os, "fsync", record_fsync)
@@ -66,6 +78,133 @@ def test_atomic_bytes_fsyncs_and_retries_winerror(tmp_path, monkeypatch, winerro
     assert len(delays) == 2
     assert len(fsyncs) == 1
     assert target.read_bytes() == b"new-bytes"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize(
+    ("error_cls", "winerror"),
+    [
+        (PermissionError, None),
+        (OSError, 2),
+        (OSError, 183),
+    ],
+)
+def test_replace_file_does_not_retry_non_retryable_errors(
+    tmp_path, monkeypatch, error_cls, winerror
+):
+    source = tmp_path / "source.tmp"
+    target = tmp_path / "target.txt"
+    source.write_text("new-content", encoding="utf-8")
+    target.write_text("original-content", encoding="utf-8")
+    stats = _patch_flaky_replace(
+        monkeypatch, winerror=winerror, fail_count=10, error_cls=error_cls
+    )
+
+    with pytest.raises(error_cls):
+        atomic_io.replace_file(source, target)
+
+    attempts, delays = stats()
+    assert attempts == 1
+    assert delays == []
+    assert target.read_text(encoding="utf-8") == "original-content"
+    assert source.read_text(encoding="utf-8") == "new-content"
+
+
+@pytest.mark.parametrize(
+    ("error_cls", "winerror"),
+    [
+        (PermissionError, None),
+        (OSError, 2),
+        (OSError, 183),
+    ],
+)
+def test_atomic_text_does_not_retry_non_retryable_errors(
+    tmp_path, monkeypatch, error_cls, winerror
+):
+    target = tmp_path / "note.txt"
+    target.write_text("original-text", encoding="utf-8")
+    stats = _patch_flaky_replace(
+        monkeypatch, winerror=winerror, fail_count=10, error_cls=error_cls
+    )
+
+    with pytest.raises(error_cls):
+        with atomic_io.atomic_text(target) as stream:
+            stream.write("replacement-text")
+
+    attempts, delays = stats()
+    assert attempts == 1
+    assert delays == []
+    assert target.read_text(encoding="utf-8") == "original-text"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize(
+    ("error_cls", "winerror"),
+    [
+        (PermissionError, None),
+        (OSError, 2),
+        (OSError, 183),
+    ],
+)
+def test_atomic_bytes_does_not_retry_non_retryable_errors(
+    tmp_path, monkeypatch, error_cls, winerror
+):
+    target = tmp_path / "blob.bin"
+    target.write_bytes(b"original-bytes")
+    stats = _patch_flaky_replace(
+        monkeypatch, winerror=winerror, fail_count=10, error_cls=error_cls
+    )
+
+    with pytest.raises(error_cls):
+        with atomic_io.atomic_bytes(target) as stream:
+            stream.write(b"replacement-bytes")
+
+    attempts, delays = stats()
+    assert attempts == 1
+    assert delays == []
+    assert target.read_bytes() == b"original-bytes"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_atomic_text_mid_write_exception_cleans_temp_without_fsync_or_replace(
+    tmp_path, monkeypatch
+):
+    target = tmp_path / "note.txt"
+    target.write_text("existing-text", encoding="utf-8")
+    fsyncs = _spy_fsync(monkeypatch)
+    stats = _patch_flaky_replace(monkeypatch, winerror=None, fail_count=0)
+
+    with pytest.raises(RuntimeError, match="mid-write text boom"):
+        with atomic_io.atomic_text(target) as stream:
+            stream.write("partial-text")
+            raise RuntimeError("mid-write text boom")
+
+    attempts, delays = stats()
+    assert fsyncs == []
+    assert attempts == 0
+    assert delays == []
+    assert target.read_text(encoding="utf-8") == "existing-text"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_atomic_bytes_mid_write_exception_cleans_temp_without_fsync_or_replace(
+    tmp_path, monkeypatch
+):
+    target = tmp_path / "blob.bin"
+    target.write_bytes(b"existing-bytes")
+    fsyncs = _spy_fsync(monkeypatch)
+    stats = _patch_flaky_replace(monkeypatch, winerror=None, fail_count=0)
+
+    with pytest.raises(RuntimeError, match="mid-write bytes boom"):
+        with atomic_io.atomic_bytes(target) as stream:
+            stream.write(b"partial-bytes")
+            raise RuntimeError("mid-write bytes boom")
+
+    attempts, delays = stats()
+    assert fsyncs == []
+    assert attempts == 0
+    assert delays == []
+    assert target.read_bytes() == b"existing-bytes"
     assert list(tmp_path.iterdir()) == [target]
 
 
@@ -92,8 +231,11 @@ def test_json_storage_save_preserves_existing_file_on_permanent_replace_failure(
     storage = JsonStorage(str(target))
     assert storage.save({"000001": {"orgId": "original"}}) is True
 
-    _patch_flaky_replace(monkeypatch, winerror=33, fail_count=10)
+    stats = _patch_flaky_replace(monkeypatch, winerror=33, fail_count=10)
     assert storage.save({"000001": {"orgId": "broken"}}) is False
+    attempts, delays = stats()
+    assert attempts == 4
+    assert len(delays) == 3
     assert storage.load() == {"000001": {"orgId": "original"}}
     assert list(tmp_path.iterdir()) == [target]
 
@@ -123,10 +265,13 @@ def test_progress_tracker_preserves_existing_file_on_permanent_replace_failure(t
     tracker.init_run("companies.txt", 2)
     before = target.read_text(encoding="utf-8")
 
-    _patch_flaky_replace(monkeypatch, winerror=32, fail_count=10)
+    stats = _patch_flaky_replace(monkeypatch, winerror=32, fail_count=10)
     with pytest.raises(PermissionError):
         tracker.mark_completed("000002")
 
+    attempts, delays = stats()
+    assert attempts == 4
+    assert len(delays) == 3
     assert target.read_text(encoding="utf-8") == before
     assert list(tmp_path.iterdir()) == [target]
 
@@ -173,18 +318,22 @@ def test_issue_ledger_preserves_existing_card_on_permanent_replace_failure(tmp_p
     card_path = ledger_dir / "atomic-issue.json"
     before = card_path.read_text(encoding="utf-8")
 
-    _patch_flaky_replace(monkeypatch, winerror=5, fail_count=10)
+    stats = _patch_flaky_replace(monkeypatch, winerror=5, fail_count=10)
     with pytest.raises(PermissionError):
         ledger.record(_deviation_obs("run-2", "atomic-issue"))
 
+    attempts, delays = stats()
+    assert attempts == 4
+    assert len(delays) == 3
     assert card_path.read_text(encoding="utf-8") == before
     assert [p.name for p in ledger_dir.iterdir()] == ["atomic-issue.json"]
 
 
 def test_cninfo_http_fetch_pdf_fsyncs_before_atomic_replace(tmp_path, monkeypatch):
     pdf = b"%PDF-" + b"z" * 256
-    fsyncs = _spy_fsync(monkeypatch)
-    stats = _patch_flaky_replace(monkeypatch, winerror=33, fail_count=1)
+    events: list[str] = []
+    fsyncs = _spy_fsync(monkeypatch, events=events)
+    stats = _patch_flaky_replace(monkeypatch, winerror=33, fail_count=1, events=events)
     monkeypatch.setattr("src.stockinfo_dl.adapters.cninfo_http.TRANSPORT_HOSTS", {"127.0.0.1"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     monkeypatch.setattr(urllib.request, "urlopen", opener.open)
@@ -220,6 +369,8 @@ def test_cninfo_http_fetch_pdf_fsyncs_before_atomic_replace(tmp_path, monkeypatc
     assert len(fsyncs) == 1
     assert attempts == 2
     assert len(delays) == 1
+    assert events == ["fsync", "replace", "replace"]
+    assert events.index("fsync") < events.index("replace")
     assert fetched.path == tmp_path / "report.pdf"
     assert fetched.path.read_bytes() == pdf
     assert list(tmp_path.iterdir()) == [fetched.path]

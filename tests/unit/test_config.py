@@ -1,4 +1,5 @@
 """Unit tests for config module."""
+from dataclasses import FrozenInstanceError
 import json
 from pathlib import Path
 
@@ -12,7 +13,12 @@ from src.stockinfo_dl.cli.config import (
 )
 from src.stockinfo_dl.domain import constants as C
 from src.stockinfo_dl.domain.exceptions import ConfigError
-from src.stockinfo_dl.domain.settings import CninfoEndpoints, DEFAULT_ENDPOINTS, SidSettings
+from src.stockinfo_dl.domain.settings import (
+    AntiCrawlerSettings,
+    CninfoEndpoints,
+    DEFAULT_ENDPOINTS,
+    SidSettings,
+)
 
 
 class TestLoadConfig:
@@ -129,9 +135,20 @@ class TestSidSettings:
             {"anti_crawler": {"random_delay_range": [2.0, 1.0]}},
             {"anti_crawler": {"random_delay_range": [-0.5, 1.0]}},
             {"anti_crawler": {"random_delay_range": [1.0]}},
+            {"anti_crawler": {"random_delay_range": [float("nan"), 1.0]}},
+            {"anti_crawler": {"random_delay_range": [0.5, float("inf")]}},
+            {"anti_crawler": {"random_delay_range": [float("-inf"), 1.0]}},
+            {"anti_crawler": {"random_delay_range": [True, 1.0]}},
+            {"anti_crawler": {"random_delay_range": [0, 10**400]}},
             {"logging": {"level": ""}},
             {"logging": {"log_to_file": "true"}},
             {"endpoints": {"base_url": "ftp://invalid.example"}},
+            {"endpoints": {"base_url": " https://www.cninfo.com.cn"}},
+            {"endpoints": {"base_url": "https://www.cninfo.com.cn\n"}},
+            {"endpoints": {"base_url": "https://www.cninfo.com.cn/a b"}},
+            {"endpoints": {"cninfo_host": "www.cninfo.com.cn\t"}},
+            {"endpoints": {"cninfo_host": "www.cninfo.com.cn\n"}},
+            {"endpoints": {"transport_hosts": [" www.cninfo.com.cn"]}},
             {"endpoints": {"transport_hosts": []}},
             {"pages": "not-a-list"},
         ],
@@ -139,6 +156,19 @@ class TestSidSettings:
     def test_invalid_settings_raise_config_error(self, bad_payload):
         with pytest.raises(ConfigError):
             SidSettings.from_mapping(bad_payload)
+
+    def test_sid_settings_and_nested_sections_are_frozen(self):
+        settings = SidSettings()
+        with pytest.raises(FrozenInstanceError):
+            setattr(settings, "max_retries", 9)
+        with pytest.raises(FrozenInstanceError):
+            setattr(settings.endpoints, "base_url", "https://other.example")
+        with pytest.raises(FrozenInstanceError):
+            setattr(settings.download, "discovery_max_pages", 3)
+
+    def test_anti_crawler_direct_overflow_raises_config_error(self):
+        with pytest.raises(ConfigError):
+            AntiCrawlerSettings(random_delay_range=(0, 10**400))
 
     def test_endpoints_custom_override_validation(self):
         custom = CninfoEndpoints.from_mapping({

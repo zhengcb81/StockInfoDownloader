@@ -12,8 +12,13 @@ from .exceptions import ConfigError
 
 
 def _require_http_url(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ConfigError(f"{name} must be a non-empty HTTP(S) URL")
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or any(ch.isspace() for ch in value)
+    ):
+        raise ConfigError(f"{name} must be a non-empty HTTP(S) URL without whitespace")
     parsed = urlsplit(value)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ConfigError(f"{name} must be a valid HTTP(S) URL: {value!r}")
@@ -21,13 +26,22 @@ def _require_http_url(name: str, value: Any) -> str:
 
 
 def _require_path(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.startswith("/"):
-        raise ConfigError(f"{name} must be a leading-slash URL path")
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or any(ch.isspace() for ch in value)
+    ):
+        raise ConfigError(f"{name} must be a leading-slash URL path without whitespace")
     return value
 
 
 def _require_host(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip() or "/" in value or " " in value:
+    if (
+        not isinstance(value, str)
+        or not value
+        or "/" in value
+        or any(ch.isspace() for ch in value)
+    ):
         raise ConfigError(f"{name} must be a valid hostname")
     return value
 
@@ -162,11 +176,17 @@ class AntiCrawlerSettings:
             or isinstance(high, bool)
             or not isinstance(low, (int, float))
             or not isinstance(high, (int, float))
-            or not math.isfinite(low)
-            or not math.isfinite(high)
-            or low < 0
-            or high < low
         ):
+            raise ConfigError(
+                "anti_crawler.random_delay_range must be two finite non-negative numbers with min <= max"
+            )
+        try:
+            finite = math.isfinite(low) and math.isfinite(high)
+        except OverflowError as exc:
+            raise ConfigError(
+                "anti_crawler.random_delay_range must be two finite non-negative numbers with min <= max"
+            ) from exc
+        if not finite or low < 0 or high < low:
             raise ConfigError(
                 "anti_crawler.random_delay_range must be two finite non-negative numbers with min <= max"
             )
@@ -190,7 +210,13 @@ class AntiCrawlerSettings:
             or not isinstance(high, (int, float))
         ):
             raise ConfigError("anti_crawler.random_delay_range values must be numbers")
-        return cls(random_delay_range=(float(low), float(high)))
+        try:
+            bounds = (float(low), float(high))
+        except OverflowError as exc:
+            raise ConfigError(
+                "anti_crawler.random_delay_range values must be finite numbers"
+            ) from exc
+        return cls(random_delay_range=bounds)
 
 
 @dataclass(frozen=True)
