@@ -10,7 +10,8 @@
     "src"
   ],
   "mypy_targets": [
-    "src/stockinfo_dl"
+    "src/stockinfo_dl",
+    "tools/run_offline_ci.py"
   ],
   "pyproject": "pyproject.toml",
   "required_zero_rules": [

@@ -201,7 +201,7 @@ def test_replace_failure_preserves_existing_pdf(tmp_path, monkeypatch):
     assert existing.read_bytes() == _PDF + b"old"
 
 
-@pytest.mark.parametrize("winerror", [5, 32])
+@pytest.mark.parametrize("winerror", [5, 32, 33])
 @pytest.mark.parametrize("recover", [True, False])
 def test_feedback_publish_retries_windows_sharing_errors(tmp_path, monkeypatch, winerror, recover):
     target = tmp_path / "status.json"

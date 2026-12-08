@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, cast
 
+from ..domain.atomic_io import atomic_text
 from ..domain.exceptions import MappingError
 from ..observability.logger import log
 
@@ -32,11 +33,11 @@ class JsonStorage:
             raise MappingError(f"Failed to load JSON {self.file_path}: {e}") from e
 
     def save(self, data: Dict[str, Any]) -> bool:
-        """Save data to JSON file."""
+        """Save data to JSON file atomically with fsync and Windows retry."""
         try:
-            self.file_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.file_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            payload = json.dumps(data, ensure_ascii=False, indent=2)
+            with atomic_text(self.file_path) as f:
+                f.write(payload)
             return True
         except Exception:
             log.error("Stock mapping storage write failed", exc_info=True)

@@ -1,13 +1,31 @@
 """Application constants — all hardcoded values in one place."""
 
-# ── URLs ──────────────────────────────────────────────────────────────
-BASE_URL = "https://www.cninfo.com.cn"
+# ── Hosts & URLs ──────────────────────────────────────────────────────
+CNINFO_HOST = "www.cninfo.com.cn"
+CNINFO_STATIC_HOST = "static.cninfo.com.cn"
+CNINFO_BARE_HOST = "cninfo.com.cn"
+CNINFO_CRITICAL_HOSTS = (CNINFO_HOST, CNINFO_STATIC_HOST)
+CNINFO_OPTIONAL_HOSTS = (CNINFO_BARE_HOST,)
+CNINFO_TRANSPORT_HOSTS = frozenset({CNINFO_STATIC_HOST, CNINFO_HOST})
+
+BASE_URL = f"https://{CNINFO_HOST}"
+BASE_REFERER_URL = f"{BASE_URL}/"
+STATIC_BASE_URL = f"https://{CNINFO_STATIC_HOST}"
+DETAIL_PAGE_PATH = "/new/disclosure/detail"
+DETAIL_PAGE_BASE = f"{BASE_URL}{DETAIL_PAGE_PATH}"
+STOCK_PAGE_PATH = "/new/disclosure/stock"
+STOCK_PAGE_BASE = f"{BASE_URL}{STOCK_PAGE_PATH}"
+ANNOUNCEMENT_API_PATH = "/new/hisAnnouncement/query"
+ANNOUNCEMENT_API_URL = f"{BASE_URL}{ANNOUNCEMENT_API_PATH}"
+STOCK_DIRECTORY_PATH = "/new/data/szse_stock.json"
+STOCK_DIRECTORY_URL = f"{BASE_URL}{STOCK_DIRECTORY_PATH}"
+
 STOCK_PAGE_URL_TEMPLATE = (
-    "https://www.cninfo.com.cn/new/disclosure/stock"
+    f"{STOCK_PAGE_BASE}"
     "?stockCode={stock_code}&orgId={org_id}"
 )
 SEARCH_URL_TEMPLATE = (
-    "https://www.cninfo.com.cn/new/fulltextSearch"
+    f"{BASE_URL}/new/fulltextSearch"
     "?notautosubmit=&keyWord={stock_code}"
 )
 STOCK_NAME_API_TEMPLATE = (

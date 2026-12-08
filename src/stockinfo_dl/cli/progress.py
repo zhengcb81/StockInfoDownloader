@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List
 
+from ..domain.atomic_io import atomic_text
 from ..observability.logger import log
 
 
@@ -47,12 +48,11 @@ class ProgressTracker:
         }
 
     def _save(self) -> None:
-        """Write current state to disk."""
-        self.log_file.parent.mkdir(parents=True, exist_ok=True)
+        """Write current state to disk atomically with fsync and Windows retry."""
         self.data["last_updated"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        tmp = self.log_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.log_file)
+        payload = json.dumps(self.data, ensure_ascii=False, indent=2)
+        with atomic_text(self.log_file) as stream:
+            stream.write(payload)
 
     # ── public API ────────────────────────────────────────────────────
 

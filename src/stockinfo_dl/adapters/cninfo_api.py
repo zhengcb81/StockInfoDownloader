@@ -60,8 +60,8 @@ _BJ_CODE_PREFIXES = ("8", "43", "83", "87", "92")
 # The official stock directory names every listed security's ``orgId`` (and its
 # current code).  BSE securities are absent from the full-text announcement
 # index, so this is the only source that can resolve their identity (SID-G06).
-STOCK_DIRECTORY_PATH = "/new/data/szse_stock.json"
-STOCK_DIRECTORY_URL = C.BASE_URL + STOCK_DIRECTORY_PATH
+STOCK_DIRECTORY_PATH = C.STOCK_DIRECTORY_PATH
+STOCK_DIRECTORY_URL = C.STOCK_DIRECTORY_URL
 
 
 def market_column(stock_code: str) -> str:

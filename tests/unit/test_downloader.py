@@ -429,15 +429,21 @@ class TestBrowserStaticHostMapping:
         )
 
     def test_resolves_static_and_www_hosts_separately(self):
+        from src.stockinfo_dl.domain.settings import DEFAULT_ENDPOINTS
+
         src = BROWSER_SOURCE.read_text(encoding="utf-8")
-        # Critical hosts (www + static) must each be resolved independently —
-        # bare ``cninfo.com.cn`` is best-effort and NOT required since the
-        # SPA + PDF pipeline never requests that host (Akamai CDN quirk).
+        # Critical hosts (www + static) are centralized in domain constants /
+        # SidSettings and each must be resolved independently — bare
+        # ``cninfo.com.cn`` is best-effort and NOT required since the SPA + PDF
+        # pipeline never requests that host (Akamai CDN quirk).
         for host in (
             "www.cninfo.com.cn",
             "static.cninfo.com.cn",
         ):
-            assert host in src, f"{host} must be resolved per-host (critical)"
+            assert host in DEFAULT_ENDPOINTS.critical_hosts, (
+                f"{host} must be resolved per-host (critical)"
+            )
+        assert "DEFAULT_ENDPOINTS.critical_hosts" in src
         # Hardcoded fallback IP replaced by per-host getaddrinfo loop.
         assert "getaddrinfo(" in src
         # Refuse the historical single-IP aliasing fallback.

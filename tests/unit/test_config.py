@@ -1,11 +1,24 @@
 """Unit tests for config module."""
+from dataclasses import FrozenInstanceError
 import json
 from pathlib import Path
 
 import pytest
 
-from src.stockinfo_dl.cli.config import load_companies, load_config
+from src.stockinfo_dl.cli.config import (
+    default_config,
+    load_companies,
+    load_config,
+    load_settings,
+)
+from src.stockinfo_dl.domain import constants as C
 from src.stockinfo_dl.domain.exceptions import ConfigError
+from src.stockinfo_dl.domain.settings import (
+    AntiCrawlerSettings,
+    CninfoEndpoints,
+    DEFAULT_ENDPOINTS,
+    SidSettings,
+)
 
 
 class TestLoadConfig:
@@ -33,9 +46,137 @@ class TestLoadConfig:
         cfg_file.write_text(json.dumps({"save_dir": "/custom/path"}))
         config = load_config(str(cfg_file))
         assert config["save_dir"] == "/custom/path"
-        # Defaults should still be present
-        assert "browser" in config
+        # Active defaults should still be present; dead keys must not be injected
+        assert "download" in config
         assert "anti_crawler" in config
+        assert "logging" in config
+        assert "browser" not in config
+        assert "timeout_seconds" not in config
+        assert "max_pages" not in config["download"]
+        assert "download_delay" not in config["download"]
+        assert "enabled" not in config["anti_crawler"]
+        assert "base_delay" not in config["anti_crawler"]
+
+    def test_legacy_dead_keys_in_user_config_are_accepted_for_compatibility(self, tmp_path):
+        legacy = {
+            "save_dir": "/custom/legacy",
+            "timeout_seconds": 90,
+            "browser": {"strategy": "playwright", "headless": False},
+            "download": {"max_pages": 7, "discovery_max_pages": 2, "download_delay": 0.1},
+            "anti_crawler": {
+                "enabled": False,
+                "base_delay": 2.0,
+                "random_delay_range": [0.2, 0.8],
+            },
+        }
+        cfg_file = tmp_path / "legacy.json"
+        cfg_file.write_text(json.dumps(legacy), encoding="utf-8")
+
+        loaded = load_config(str(cfg_file), required=True)
+        assert loaded["save_dir"] == "/custom/legacy"
+        assert loaded["timeout_seconds"] == 90
+        assert loaded["browser"] == {"strategy": "playwright", "headless": False}
+        assert loaded["download"]["max_pages"] == 7
+        assert loaded["download"]["discovery_max_pages"] == 2
+        assert loaded["download"]["download_delay"] == 0.1
+        assert loaded["anti_crawler"]["enabled"] is False
+        assert loaded["anti_crawler"]["base_delay"] == 2.0
+        assert loaded["anti_crawler"]["random_delay_range"] == [0.2, 0.8]
+
+        typed = load_settings(str(cfg_file), required=True)
+        assert typed.save_dir == "/custom/legacy"
+        assert typed.download.discovery_max_pages == 2
+        assert typed.anti_crawler.random_delay_range == (0.2, 0.8)
+
+    def test_shipped_configs_and_defaults_have_no_dead_keys(self):
+        root = Path(__file__).resolve().parents[2]
+        configs = [
+            default_config(),
+            json.loads((root / "config.json").read_text(encoding="utf-8")),
+            json.loads((root / "config_template.json").read_text(encoding="utf-8")),
+        ]
+        for cfg in configs:
+            assert "timeout_seconds" not in cfg
+            assert "browser" not in cfg
+            download = cfg.get("download", {})
+            assert "max_pages" not in download
+            assert "download_delay" not in download
+            anti_crawler = cfg.get("anti_crawler", {})
+            assert "enabled" not in anti_crawler
+            assert "base_delay" not in anti_crawler
+
+
+class TestSidSettings:
+    def test_defaults_and_centralized_cninfo_endpoints(self):
+        settings = SidSettings()
+        assert settings.save_dir == C.DEFAULT_SAVE_DIR
+        assert settings.headless is True
+        assert settings.max_retries == 3
+        assert settings.download.discovery_max_pages is None
+        assert settings.anti_crawler.random_delay_range == C.DEFAULT_DELAY_RANGE
+        assert settings.endpoints == DEFAULT_ENDPOINTS
+        assert settings.endpoints.base_url == C.BASE_URL
+        assert settings.endpoints.static_base_url == C.STATIC_BASE_URL
+        assert settings.endpoints.announcement_api_url == C.ANNOUNCEMENT_API_URL
+        assert settings.endpoints.stock_directory_url == C.STOCK_DIRECTORY_URL
+        assert settings.endpoints.transport_hosts == C.CNINFO_TRANSPORT_HOSTS
+        assert settings.endpoints.critical_hosts == C.CNINFO_CRITICAL_HOSTS
+        assert settings.endpoints.optional_hosts == C.CNINFO_OPTIONAL_HOSTS
+
+    @pytest.mark.parametrize(
+        "bad_payload",
+        [
+            {"save_dir": ""},
+            {"headless": "yes"},
+            {"max_retries": -1},
+            {"max_retries": True},
+            {"download": {"discovery_max_pages": 0}},
+            {"download": {"discovery_max_pages": True}},
+            {"anti_crawler": {"random_delay_range": [2.0, 1.0]}},
+            {"anti_crawler": {"random_delay_range": [-0.5, 1.0]}},
+            {"anti_crawler": {"random_delay_range": [1.0]}},
+            {"anti_crawler": {"random_delay_range": [float("nan"), 1.0]}},
+            {"anti_crawler": {"random_delay_range": [0.5, float("inf")]}},
+            {"anti_crawler": {"random_delay_range": [float("-inf"), 1.0]}},
+            {"anti_crawler": {"random_delay_range": [True, 1.0]}},
+            {"anti_crawler": {"random_delay_range": [0, 10**400]}},
+            {"logging": {"level": ""}},
+            {"logging": {"log_to_file": "true"}},
+            {"endpoints": {"base_url": "ftp://invalid.example"}},
+            {"endpoints": {"base_url": " https://www.cninfo.com.cn"}},
+            {"endpoints": {"base_url": "https://www.cninfo.com.cn\n"}},
+            {"endpoints": {"base_url": "https://www.cninfo.com.cn/a b"}},
+            {"endpoints": {"cninfo_host": "www.cninfo.com.cn\t"}},
+            {"endpoints": {"cninfo_host": "www.cninfo.com.cn\n"}},
+            {"endpoints": {"transport_hosts": [" www.cninfo.com.cn"]}},
+            {"endpoints": {"transport_hosts": []}},
+            {"pages": "not-a-list"},
+        ],
+    )
+    def test_invalid_settings_raise_config_error(self, bad_payload):
+        with pytest.raises(ConfigError):
+            SidSettings.from_mapping(bad_payload)
+
+    def test_sid_settings_and_nested_sections_are_frozen(self):
+        settings = SidSettings()
+        with pytest.raises(FrozenInstanceError):
+            setattr(settings, "max_retries", 9)
+        with pytest.raises(FrozenInstanceError):
+            setattr(settings.endpoints, "base_url", "https://other.example")
+        with pytest.raises(FrozenInstanceError):
+            setattr(settings.download, "discovery_max_pages", 3)
+
+    def test_anti_crawler_direct_overflow_raises_config_error(self):
+        with pytest.raises(ConfigError):
+            AntiCrawlerSettings(random_delay_range=(0, 10**400))
+
+    def test_endpoints_custom_override_validation(self):
+        custom = CninfoEndpoints.from_mapping({
+            "base_url": "https://mirror.example.com",
+            "transport_hosts": ["mirror.example.com"],
+        })
+        assert custom.base_url == "https://mirror.example.com"
+        assert custom.transport_hosts == frozenset({"mirror.example.com"})
 
 
 class TestLoadCompanies:

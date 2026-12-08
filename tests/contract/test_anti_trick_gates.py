@@ -44,3 +44,17 @@ def test_actual_sid_source_cannot_add_unreviewed_bypasses():
         issue for issue in report["issues"]
         if issue["rule"] in {"AT-11", "AT-13", "AT-14"}
     ] == []
+
+
+def test_ci_contract_remains_valid():
+    result = native_run(
+        [
+            sys.executable, "-B", "-m", "tools.anti_trick_gate_spec",
+            "ci-contract", "--root", ".", "--config", "ci_contract.json",
+        ],
+        cwd=ROOT, capture_output=True, encoding="utf-8", check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    report = json.loads(result.stdout)
+    assert report["valid"] is True
+    assert report["errors"] == []
