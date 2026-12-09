@@ -18,10 +18,15 @@ _VALUE = r'''[^\s,;&"'<>]+'''
 # surrounding diagnostic. Both physical newlines and repr/JSON-escaped newlines
 # are folded so wrapped headers cannot leak through a quoted message.
 _PHYS_FOLD = r"\r?\n[ \t]+"
-_FOLD = r"(?:[ \t]*\r?\n[ \t]+|(?:\\r\\n|\\n)[ \t]+)"
+# A repr or a JSON re-encoding turns a physical newline into "\n" and an
+# indentation tab into "\t"; re-encoding an already escaped payload doubles
+# those backslashes again. One escaped-fold token covering every layer keeps
+# folded credentials redacted however many times the carrier escaped them.
+_ESCAPED_FOLD = r"\\+[nrt](?:\\+[nrt]|[ \t])*"
+_FOLD = rf"(?:[ \t]*\r?\n[ \t]+|{_ESCAPED_FOLD})"
 _SEP = rf"(?:\s+(?={_QUOTED})|[ \t]+|{_FOLD})"
 _FOLDED_CONTINUATIONS = (
-    r"""(?:[ \t]*\r?\n[ \t]+[^\r\n]*|(?:\\r\\n|\\n)[ \t]+(?:\\[^\r\n]|[^"'\r\n\\])*)*"""
+    rf"(?:[ \t]*\r?\n[ \t]+[^\r\n]*|{_ESCAPED_FOLD}(?:\\[^\r\n]|[^\"'\r\n\\])*)*"""
 )
 _TOKEN = rf"(?:{_QUOTED}|{_VALUE}){_FOLDED_CONTINUATIONS}"
 _CREDENTIAL = re.compile(
@@ -54,7 +59,7 @@ _COOKIE_HEADER = re.compile(
     rf"""(?:{_COOKIE_LINE_VAL}+(?:{_PHYS_FOLD}{_COOKIE_LINE_VAL}*)*|(?:{_PHYS_FOLD}{_COOKIE_LINE_VAL}*)+)"""
 )
 # Explicit auth headers always carry a credential, whatever scheme follows.
-_FOLD_AFTER_WS = r"(?:(?:\r?\n|\\r\\n|\\n)[ \t]+)"
+_FOLD_AFTER_WS = rf"(?:\r?\n[ \t]+|{_ESCAPED_FOLD})"
 _AUTH_HEADER = re.compile(
     rf"(?i)((?<![a-z0-9_-])(?:proxy-)?authorization[\"']?[ \t]*:[ \t]*)"
     rf"(?:{_FOLD_AFTER_WS})?(?:(?:bearer|basic|token){_SEP})?{_TOKEN}"

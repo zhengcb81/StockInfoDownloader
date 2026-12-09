@@ -1,3 +1,8 @@
 pytest>=7.0.0
 playwright>=1.40.0
 requests>=2.28.0
+# Deterministic offline wheel builds (`pip wheel --no-build-isolation`) for the
+# clean-install E2E card: the build backend and bdist_wheel must already be
+# importable so no build-isolation download is needed.
+setuptools>=64
+wheel>=0.42
