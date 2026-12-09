@@ -309,7 +309,7 @@ def _hold_fetch(tmp_path: Path, loopback: Loopback, config: Path, staging: Path)
     loopback.pdf_body = SECOND_BYTES
     loopback.pdf_started.clear()
     loopback.pdf_release.clear()
-    return start_cli(
+    proc = start_cli(
         tmp_path,
         config=config,
         loopback=loopback,
@@ -317,6 +317,8 @@ def _hold_fetch(tmp_path: Path, loopback: Loopback, config: Path, staging: Path)
         action="fetch",
         extra_args=("--staging-dir", str(staging)),
     )
+    proc.stdin = None
+    return proc
 
 
 def test_atomic_publish_is_retried_under_a_real_sharing_hold(
