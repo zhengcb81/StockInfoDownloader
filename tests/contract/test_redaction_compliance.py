@@ -104,6 +104,58 @@ def test_financial_prose_is_not_over_redacted(prose: str):
 
 
 @pytest.mark.parametrize(
+    ("sample", "secret", "preserved"),
+    [
+        (
+            r"token=secret123\nnormal_field=hello_world",
+            "secret123",
+            "normal_field=hello_world",
+        ),
+        (
+            r"Authorization: Bearer abc1234567890\nX-Request-Id: req-42",
+            "abc1234567890",
+            "X-Request-Id: req-42",
+        ),
+        (
+            r"token=secret123\\nnormal_field=hello_world",
+            "secret123",
+            "normal_field=hello_world",
+        ),
+        (
+            r"token=secret123\n\tmore_secret\nnormal_field=hello_world",
+            "more_secret",
+            "normal_field=hello_world",
+        ),
+    ],
+)
+def test_unindented_escaped_newline_preserves_following_field(
+    sample: str, secret: str, preserved: str
+):
+    redacted = redact(sample)
+    assert secret not in redacted
+    assert "secret123" not in redacted
+    assert preserved in redacted
+    assert redact(redacted) == redacted
+
+
+@pytest.mark.parametrize(
+    ("sample", "secret"),
+    [
+        ("Bearer\n\tsynth_fold_phys_12345", "synth_fold_phys_12345"),
+        (r"Bearer\n\tsynth_fold_esc1_12345", "synth_fold_esc1_12345"),
+        (r"Bearer\\n\\tsynth_fold_esc2_12345", "synth_fold_esc2_12345"),
+        (r"Authorization: Bearer\r\n\tsynth_fold_hdr1_12345", "synth_fold_hdr1_12345"),
+        (r"Authorization: Bearer\\r\\n\\tsynth_fold_hdr2_12345", "synth_fold_hdr2_12345"),
+    ],
+)
+def test_folded_bearer_redacted_across_physical_and_escaped_layers(sample: str, secret: str):
+    redacted = redact(sample)
+    assert secret not in redacted
+    assert "<redacted>" in redacted
+    assert redact(redacted) == redacted
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         "a-" * 8000 + "x",
@@ -115,6 +167,7 @@ def test_financial_prose_is_not_over_redacted(prose: str):
         "'Cookie:" + " " * 8000,
         '"Set-Cookie:' + " " * 8000,
         "Authorization:" + " " * 8000,
+        "token=" + "\\" * 8000 + "n",
     ],
 )
 def test_redaction_runs_in_linear_time_without_redos(payload: str):
