@@ -11,15 +11,20 @@ Covered here:
   a 2 KiB budget: zero lost records, zero corrupt lines, zero orphan PIDs;
 * a directory in place of the configured log file is a permanent refusal that
   cannot lose the business result, and its contents are never written through;
+* that refusal is an **OS-level** fact proven from the production sink
+  constructor (``PermissionError``/errno 13 on Windows, ``IsADirectoryError``/
+  errno 21 on POSIX), and a symlink whose target is a directory can never become
+  a sink — when the platform grants symlink creation the link is refused and the
+  real directory gains no file, and when it does not that OS fact (WinError 1314)
+  is asserted instead;
 * an atomic publish under a real Windows sharing hold is retried and succeeds
   without the destination ever disappearing (no ``unlink``-then-``replace``
-  window), while a hold that never lifts is refused with the original intact.
+  window), while a hold that never lifts is refused with the native
+  ``WinError 5/32/33`` cause and the original intact.
 
-The symlink-specific claim in the card is reported honestly: creating a symlink
-needs a privilege the CI runner may not grant, so the deterministic
-cross-platform blocker is "an existing directory at the log path", and the
-"never write through a foreign path" property is asserted on the directory
-contents instead of on a link target.
+The symlink claim is therefore covered by an OS capability branch rather than a
+skip: the privilege-gated path is asserted when available and its absence is
+itself asserted when not.
 """
 
 from __future__ import annotations
@@ -39,6 +44,8 @@ from tests.e2e.p5_harness import (
     PDF_SHA256,
     WORKTREE,
     Loopback,
+    cli_env,
+    discovery_payload,
     error_json,
     fetch_payload,
     one_json,
@@ -49,6 +56,7 @@ from tests.e2e.p5_harness import (
     wait_for,
     write_config,
 )
+from tests.native_process_fixture import native_run
 from tools.anti_trick_gate_spec.fixtures import (
     assert_no_new_console_windows,
     run_multiprocess_rotation_race,
@@ -56,6 +64,21 @@ from tools.anti_trick_gate_spec.fixtures import (
 
 WORKER = WORKTREE / "tests" / "fixtures" / "p5_offline" / "rotation_worker.py"
 SECOND_BYTES = b"%PDF-1.7\n" + b"p5-sid-d6-replacement-" * 40 + b"\n%%EOF\n"
+
+# Exercise the production sink constructor directly: the CLI deliberately keeps
+# an unusable sink quiet on the machine channel, so the OS-level refusal is
+# observed from the owner that raises it.
+_LOGGER_PROBE = (
+    "import json, sys\n"
+    "from src.stockinfo_dl.observability.logger import setup_logger\n"
+    "try:\n"
+    "    setup_logger(log_file=sys.argv[1], console=False)\n"
+    "except OSError as exc:\n"
+    "    print(json.dumps({'type': type(exc).__name__, 'errno': exc.errno,"
+    " 'winerror': getattr(exc, 'winerror', None)}))\n"
+    "else:\n"
+    "    print(json.dumps({'type': 'none'}))\n"
+)
 
 
 @pytest.fixture
@@ -89,12 +112,19 @@ def test_child_process_tree_opens_no_visible_console_window(
         assert outcome["polls"] > 0
 
 
-def test_hash_percent_and_deep_path_staging_round_trips(
+def test_hash_percent_and_long_path_staging_round_trips(
     tmp_path: Path, loopback: Loopback
 ) -> None:
+    """A long download directory containing ``#`` and ``%`` really round-trips."""
     config = write_config(tmp_path)
-    staging = tmp_path / "stage#a%b" / ("d" * 40) / ("e" * 40) / "final%dir#x"
-    assert len(str(staging.resolve())) > 120
+    base = tmp_path / "stage#a%b"
+    if len(str(base)) < 200:
+        # Pad to ~205 characters: genuinely long, still inside the classic
+        # MAX_PATH for the document itself on both platforms.
+        staging = base / ("p" * (205 - len(str(base)) - 1))
+    else:
+        staging = base
+    assert 200 <= len(str(staging)) <= 215, len(str(staging))
 
     proc = run_cli(
         tmp_path,
@@ -113,6 +143,9 @@ def test_hash_percent_and_deep_path_staging_round_trips(
     assert staged.read_bytes() == PDF_BYTES
     assert receipt["content_sha256"] == PDF_SHA256
     assert "#" in str(staged) and "%" in str(staged)
+    assert len(str(staged)) > 200
+    # The delivered document stays inside the classic path limit.
+    assert len(str(staged)) < 260, len(str(staged))
     assert list(staging.glob("*.part")) == []
 
 
@@ -159,8 +192,6 @@ def test_directory_in_place_of_the_log_file_is_refused_without_losing_the_result
     config_data["logging"]["log_file"] = str(log_path)
     config.write_text(json.dumps(config_data), encoding="utf-8", newline="\n")
 
-    from tests.e2e.p5_harness import discovery_payload
-
     proc = run_cli(tmp_path, config=config, loopback=loopback, payload=discovery_payload())
 
     # The unusable sink is refused, the business answer is unchanged.
@@ -169,6 +200,79 @@ def test_directory_in_place_of_the_log_file_is_refused_without_losing_the_result
     assert "\n" not in proc.stdout
     assert sorted(path.name for path in log_path.iterdir()) == ["keep.txt"]
     assert marker.read_text(encoding="utf-8") == "untouched"
+
+
+def _logger_probe(root: Path, loopback: Loopback, target: Path) -> dict:
+    """Ask the production sink constructor to open ``target`` in a real process."""
+    proc = native_run(
+        [sys.executable, "-B", "-c", _LOGGER_PROBE, str(target)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(root),
+        env=cli_env(root, loopback.base),
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_a_directory_log_target_is_refused_at_the_os_layer(
+    tmp_path: Path, loopback: Loopback
+) -> None:
+    """The refusal is an OS-level one, not a silenced exception.
+
+    ``PermissionError``/errno 13 on Windows (access denied) and
+    ``IsADirectoryError``/errno 21 on POSIX are the same permanent fault the CLI
+    degrades from; nothing is ever written through the target.
+    """
+    target = tmp_path / "logs" / "adapter.log"
+    target.mkdir(parents=True)
+    marker = target / "keep.txt"
+    marker.write_text("untouched", encoding="utf-8", newline="\n")
+
+    outcome = _logger_probe(tmp_path, loopback, target)
+
+    assert outcome["type"] in {"PermissionError", "IsADirectoryError"}, outcome
+    assert outcome["errno"] in {13, 21}, outcome
+    # A Windows access denial may surface as WinError 5 or as plain errno 13.
+    assert outcome["winerror"] in (None, 5, 32, 33), outcome
+    assert sorted(path.name for path in target.iterdir()) == ["keep.txt"]
+    assert marker.read_text(encoding="utf-8") == "untouched"
+
+
+def test_a_symlinked_directory_log_target_is_never_written_through(
+    tmp_path: Path, loopback: Loopback
+) -> None:
+    """A link whose target is a directory cannot become a log sink.
+
+    Creating a symlink needs ``SeCreateSymbolicLinkPrivilege`` on Windows, which
+    an unelevated runner may not hold.  When it is granted, the link is refused
+    and the real directory gains no file; when it is not, that OS fact is
+    asserted and the equivalent directory refusal stands in — the case never
+    skips.
+    """
+    real_dir = tmp_path / "real-log-dir"
+    real_dir.mkdir()
+    link = tmp_path / "link-log" / "adapter.log"
+    link.parent.mkdir()
+
+    try:
+        os.symlink(real_dir, link, target_is_directory=True)
+    except OSError as exc:
+        if os.name == "nt":
+            assert getattr(exc, "winerror", None) == 1314, exc
+        outcome = _logger_probe(tmp_path, loopback, real_dir)
+        assert outcome["type"] in {"PermissionError", "IsADirectoryError"}, outcome
+        return
+
+    assert link.is_symlink()
+    outcome = _logger_probe(tmp_path, loopback, link)
+    assert outcome["type"] in {"PermissionError", "IsADirectoryError"}, outcome
+    assert sorted(path.name for path in real_dir.iterdir()) == []
+    assert link.is_symlink(), "the refusal must not replace the link itself"
 
 
 def _store_original(tmp_path: Path, loopback: Loopback, config: Path, staging: Path) -> Path:
@@ -285,8 +389,15 @@ def test_atomic_publish_refuses_a_hold_that_never_lifts_and_keeps_the_original(
         assert proc.returncode != 0
         assert out == ""
         # A hold that never lifts is an ordinary transport failure, reported with
-        # its stable code instead of a crash, and the original is never touched.
-        assert error_json(err)["error"]["code"] == "upstream_unavailable"
+        # its stable code instead of a crash.  The native cause is a real Win32
+        # sharing/access denial (5/32/33) on the .part -> document rename.
+        error = error_json(err)["error"]
+        assert error["code"] == "upstream_unavailable"
+        message = error["message"]
+        assert any(
+            marker in message for marker in ("WinError 5", "WinError 32", "WinError 33")
+        ), message
+        assert ".part" in message
         assert destination.read_bytes() == original
         assert destination.stat().st_mtime_ns == original_mtime
     else:

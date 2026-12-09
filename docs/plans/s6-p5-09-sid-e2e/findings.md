@@ -17,14 +17,14 @@ accounting and the JSON protocol are production code.
 | # | File | Cases | Landed |
 |---|------|-------|--------|
 | D1 | `tests/e2e/test_p5_d1_main_chain.py` | 10 | Official candidate + exact request form (`column=sse`, `stock=<code>,<org>`, `seDate=2024-01-01~2025-12-31`, `category_ndbg_szsh`); identity query charged to the same budget; streamed PDF with measured SHA-256/length, `%PDF-` magic, `200` status, no `.part` residue; single sorted JSON line; multi-year `latest_as_of` window; over-budget refusal with clean staging; **reuse**: a repeat run issues zero PDF transfers and leaves the stored original byte-identical, and the ordinary batch entry skips a completed company from its progress ledger with a paired negative control proving the skip is real |
-| D2 | `tests/e2e/test_p5_d2_startup_failfast.py` | 20 | Missing/unparseable/invalid config (6 field-level cases), unparseable/empty payload, invalid request parameters (5 cases), missing `--staging-dir`, unusable staging path, unusable state-root environment — every one refused with **zero** HTTP requests, the refusal on record in the entry text log and the durable JSONL channel, and the real `Path.home()` gaining no entry |
+| D2 | `tests/e2e/test_p5_d2_startup_failfast.py` | 24 | Missing/unparseable/invalid config (6 field-level cases), unparseable/empty payload, invalid request parameters (5 cases), missing `--staging-dir`, unusable staging path, unusable state-root environment — every one refused with **zero** HTTP requests, and the real `Path.home()` gaining no entry. Plus: the refusal is recorded through a **real rollover** (a sink pre-filled past its 10 MiB budget archives into `.1` and the refusal lands in the fresh active file); a poisoned state root is proven diagnostics-only (a valid run still succeeds, the poisoned root is never created, and the configured sink records the run); a hostile security code is proven to be *data* (verbatim form value at the one official endpoint, never a path/host, honest `confirmed_empty`); and traversal-shaped candidate metadata is neutralised into a single filename that stays inside staging |
 | D3 | `tests/e2e/test_p5_d3_kill_cold_recovery.py` | 3 | Real `TerminateProcess`/`SIGKILL` mid-body: no PDF impostor (only a hidden `.sid-*.part`), zero surviving descendants (console host excluded and documented), fsynced JSONL still valid; cold recovery re-fetches only the interrupted document while the finished one is never requested again and stays byte-identical; a repeat run duplicates nothing |
 | D4 | `tests/e2e/test_p5_d4_upstream_faults.py` | 10 | `Content-Length: 10000` with a 500-byte `%PDF-` prefix then disconnect, 200 headers then drop, HTML challenge body, non-PDF body (`pdf_magic_invalid`, non-retryable), HTTP 500, malformed announcement JSON, missing `totalRecordNum`; corrupted read-only org-id cache degrades to the official query; torn JSONL tail preserved verbatim with the next record landing; corrupted progress ledger starts fresh instead of reusing a ghost. Every document failure leaves an existing original untouched |
 | D5 | `tests/e2e/test_p5_d5_log_disk_faults.py` | 5 | Configured sink + primary + fallback diagnostic dirs all physically unusable: business exit code and stdout identical to the healthy control, one accurate stderr warning, no `.tmp` residue; read-only primary falls back to the writable channel; **all 32 adversarial credential vectors** plus 4 benign controls pass through the shipped redactor in its own process (0 leaks, 0 over-redaction); the full corpus also travels end-to-end through a refused CLI launch and leaks into nothing; a log failure never masks the real upstream failure |
-| D6 | `tests/e2e/test_p5_d6_windows_native.py` | 6 | `new_visible_windows == 0` over the live descendant tree; staging directory containing `#`/`%` at depth round-trips the document; two real OS processes race the production durable sink's rollover (300/300 records, 0 corrupt lines, 0 orphans, archives produced); a directory in place of the log file is refused without losing the answer or writing through it; an atomic publish under a real Windows sharing hold is retried and succeeds with the destination never absent, and a hold that never lifts is refused with the original intact (POSIX asserts its own real outcome) |
+| D6 | `tests/e2e/test_p5_d6_windows_native.py` | 8 | `new_visible_windows == 0` over the live descendant tree; a **~205-character** staging path containing `#`/`%` round-trips the document (kept inside the classic path limit); two real OS processes race the production durable sink's rollover (300/300 records, 0 corrupt lines, 0 orphans, archives produced); a directory in place of the log file is refused without losing the answer or writing through it; that refusal is proven at the **OS layer** from the production sink constructor (`PermissionError`/errno 13 on Windows, `IsADirectoryError`/errno 21 on POSIX); a symlinked directory target can never become a sink (refused when the platform grants symlink creation, WinError 1314 asserted when it does not — no skip); an atomic publish under a real Windows sharing hold is retried and succeeds with the destination never absent, and a hold that never lifts is refused with the native `WinError 5/32/33` cause and the original intact |
 | D7 | `tests/e2e/test_p5_d7_clean_wheel_install.py` | 4 | Offline wheel (`pip wheel --no-build-isolation --no-index --no-deps`) into a fresh venv, every one of the three `[project.scripts]` launched from an **empty** directory with `PYTHONPATH=""`, distribution resolving inside the venv's site-packages (never the worktree), and the full discover→fetch chain with SHA verification through the installed console entry |
 
-58 cases. Locally (Windows, Python 3.13) the seven files take ~122 s; the whole
+64 cases. Locally (Windows, Python 3.13) the seven files take ~136 s; the whole
 offline suite is green.
 
 ## Findings (honest)
@@ -48,16 +48,34 @@ offline suite is green.
    fetch is free of transfers would have been false.
 3. **No environment variable is a startup gate.** The state root and diagnostic
    dirs are read lazily and treated as diagnostics-only; an unusable state root
-   cannot reach the network and never falls back to writing in the user profile.
-   D2 asserts that real contract instead of inventing a gate.
-4. **POSIX has no sharing violation.** The "hold that never lifts" case asserts a
-   refusal on Windows and an atomic publish on POSIX, from the same code path.
-5. **A directory, not a symlink, is the deterministic blocker.** Creating a
-   symlink needs a privilege the CI runner may not grant, so the
-   never-write-through property is asserted against a directory's contents.
-6. **`conhost.exe` is not a spawned child.** A `CREATE_NO_WINDOW` console child
+   cannot reach the network, cannot break a valid run, and never falls back to
+   writing in the user profile. D2 asserts that real contract instead of
+   inventing a gate.
+4. **There is no stock-code format gate either.** A hostile code is *data*: it
+   is carried verbatim as a form value to the single official endpoint and the
+   upstream decides. D2 asserts the property that actually protects the caller —
+   the value never becomes a path segment or a host — and that the resulting
+   empty read is still reported honestly (`confirmed_empty`). Traversal-shaped
+   provider metadata is separately proven to be neutralised into one filename
+   that stays inside staging.
+5. **POSIX has no sharing violation.** The "hold that never lifts" case asserts a
+   refusal on Windows (with the native `WinError 5/32/33` cause in the message)
+   and an atomic publish on POSIX, from the same code path.
+6. **A directory is the deterministic blocker; symlink creation is privileged.**
+   The OS-level refusal is asserted from the production sink constructor
+   (`PermissionError`/errno 13 on Windows, `IsADirectoryError`/errno 21 on
+   POSIX). Symlink-to-directory is covered by an OS-capability branch: refused
+   and never written through when the privilege exists, WinError 1314 asserted
+   when it does not — the case never skips.
+7. **`conhost.exe` is not a spawned child.** A `CREATE_NO_WINDOW` console child
    still gets an OS console host; the descendant helper excludes it explicitly
    so "zero surviving descendants" is a true statement about tool processes.
+8. **D7's venv inherits the declared runtime dependency.** The wheel and its
+   distribution are installed into the venv and resolve there (proven), but the
+   venv is created with `--system-site-packages` so the single declared
+   dependency (`requests`) is importable without a package index; a truly empty
+   site tree would need a network install. The isolation claim is therefore
+   scoped precisely: the *distribution* comes only from the wheel.
 
 ## Gate evidence (local, this change)
 
