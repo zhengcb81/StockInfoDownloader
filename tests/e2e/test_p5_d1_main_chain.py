@@ -245,11 +245,13 @@ def test_stdout_is_exactly_one_sorted_json_document(
 
 
 # ---------------------------------------------------------------------------
-# reuse: the stored original is immutability-protected on a second run
+# discovery idempotence: repeating a metadata query transfers no document and
+# leaves any previously staged original untouched (stored-original / ledger
+# reuse is covered by the batch test below)
 # ---------------------------------------------------------------------------
 
 
-def test_second_run_reuses_the_stored_original_without_a_new_transfer(
+def test_repeat_discovery_is_idempotent_and_leaves_staged_original_untouched(
     tmp_path: Path, loopback: Loopback
 ) -> None:
     loopback.pages = {"1": page_payload()}
@@ -270,8 +272,9 @@ def test_second_run_reuses_the_stored_original_without_a_new_transfer(
     original_mtime = staged.stat().st_mtime_ns
     assert len(loopback.pdf_gets) == 1
 
-    # Second invocation: the same discovery window is re-read, and the already
-    # materialised original is reused as-is — no second document transfer.
+    # Second invocation: re-running discovery over the same window is a
+    # read-only metadata query — it transfers no PDF, returns the same
+    # candidate_id, and leaves the already-staged file byte-for-byte untouched.
     loopback.reset()
     second = run_cli(tmp_path, config=config, loopback=loopback, payload=discovery_payload())
 

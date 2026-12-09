@@ -92,10 +92,11 @@ def installed(tmp_path_factory):
     venv = root / "venv"
     created = native_run(
         # ``--system-site-packages`` only makes the wheel's declared runtime
-        # dependency (``requests``) importable without a network install; the
-        # distribution itself still installs into this venv's own
-        # ``site-packages``, which the identity case proves.  The project is not
-        # installed in the build interpreter, so nothing can shadow the wheel.
+        # dependency (``requests``) importable without a network install.
+        # ``--ignore-installed`` below forces the built wheel and all three
+        # console scripts into this venv's own ``site-packages`` and
+        # ``Scripts/``/``bin/``, shadowing any host editable or pre-existing
+        # install.
         [sys.executable, "-m", "venv", "--system-site-packages", str(venv)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         env=_BUILD_ENV, timeout=300, check=False,
@@ -105,11 +106,19 @@ def installed(tmp_path_factory):
     assert python.is_file()
 
     installed_proc = native_run(
-        [str(python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheels[0])],
+        [
+            str(python), "-m", "pip", "install",
+            "--no-index", "--no-deps", "--ignore-installed",
+            str(wheels[0]),
+        ],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         cwd=str(root), env=_BUILD_ENV, timeout=300, check=False,
     )
     assert installed_proc.returncode == 0, installed_proc.stderr
+    for script_name in EXPECTED_SCRIPTS:
+        assert _script_path(venv, script_name).is_file(), (
+            f"console script {script_name!r} was not installed into the venv"
+        )
 
     site_packages = _site_packages(venv)
     # Inject the loopback host mapping for this interpreter only; PYTHONPATH

@@ -12,7 +12,9 @@ from __future__ import annotations
 import re
 
 _QUOTED = r"""(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')"""
-_VALUE = r'''[^\s,;&"'<>]+'''
+# Stop unquoted values before an escaped newline (\r / \n, singly or multiply
+# escaped) so unindented escaped fields following a credential are preserved.
+_VALUE = r'''(?:[^\s,;&"'<>\\]|\\+(?![rn\\]))+'''
 # A credential that was folded by a line-oriented writer still owns its
 # whitespace-indented continuations; the first unindented line belongs to the
 # surrounding diagnostic. Both physical newlines and repr/JSON-escaped newlines
@@ -20,13 +22,14 @@ _VALUE = r'''[^\s,;&"'<>]+'''
 _PHYS_FOLD = r"\r?\n[ \t]+"
 # A repr or a JSON re-encoding turns a physical newline into "\n" and an
 # indentation tab into "\t"; re-encoding an already escaped payload doubles
-# those backslashes again. One escaped-fold token covering every layer keeps
-# folded credentials redacted however many times the carrier escaped them.
-_ESCAPED_FOLD = r"\\+[nrt](?:\\+[nrt]|[ \t])*"
-_FOLD = rf"(?:[ \t]*\r?\n[ \t]+|{_ESCAPED_FOLD})"
+# those backslashes again. Requiring at least one horizontal whitespace or
+# escaped tab after the escaped newline preserves unindented following fields
+# while keeping folded continuations redacted at every escaping depth.
+_ESCAPED_FOLD = r"(?:\\+r)?\\+n(?:\\+t|[ \t])+"
+_FOLD = rf"(?:[ \t]*\r?\n[ \t]+|[ \t]*{_ESCAPED_FOLD})"
 _SEP = rf"(?:\s+(?={_QUOTED})|[ \t]+|{_FOLD})"
 _FOLDED_CONTINUATIONS = (
-    rf"(?:[ \t]*\r?\n[ \t]+[^\r\n]*|{_ESCAPED_FOLD}(?:\\[^\r\n]|[^\"'\r\n\\])*)*"""
+    rf"(?:[ \t]*\r?\n[ \t]+[^\r\n]*|[ \t]*{_ESCAPED_FOLD}(?:[^\"'\r\n\\]|\\+(?![rn\\]))*)*"
 )
 _TOKEN = rf"(?:{_QUOTED}|{_VALUE}){_FOLDED_CONTINUATIONS}"
 _CREDENTIAL = re.compile(

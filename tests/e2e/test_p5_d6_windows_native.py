@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import threading
 import time
@@ -115,38 +116,50 @@ def test_child_process_tree_opens_no_visible_console_window(
 def test_hash_percent_and_long_path_staging_round_trips(
     tmp_path: Path, loopback: Loopback
 ) -> None:
-    """A long download directory containing ``#`` and ``%`` really round-trips."""
+    """A genuine >= 260-char staging path containing ``#`` and ``%`` round-trips.
+
+    On Windows the extended-length prefix (``\\\\?\\``) exercises paths beyond
+    classic ``MAX_PATH`` (260 chars) even when ``LongPathsEnabled`` is off.
+    """
     config = write_config(tmp_path)
-    base = tmp_path / "stage#a%b"
-    if len(str(base)) < 200:
-        # Pad to ~205 characters: genuinely long, still inside the classic
-        # MAX_PATH for the document itself on both platforms.
-        staging = base / ("p" * (205 - len(str(base)) - 1))
+    base = tmp_path.resolve() / "stage#a%b"
+    nested = base / ("a" * 80) / ("b" * 80) / ("c" * 80)
+    assert len(str(nested)) >= 260, len(str(nested))
+    if os.name == "nt":
+        staging = Path(f"\\\\?\\{nested}")
+        cleanup_root = Path(f"\\\\?\\{base}")
     else:
-        staging = base
-    assert 200 <= len(str(staging)) <= 215, len(str(staging))
+        staging = nested
+        cleanup_root = base
 
-    proc = run_cli(
-        tmp_path,
-        config=config,
-        loopback=loopback,
-        payload=fetch_payload(),
-        action="fetch",
-        extra_args=("--staging-dir", str(staging)),
-    )
+    try:
+        proc = run_cli(
+            tmp_path,
+            config=config,
+            loopback=loopback,
+            payload=fetch_payload(),
+            action="fetch",
+            extra_args=("--staging-dir", str(staging)),
+        )
 
-    assert proc.returncode == 0, proc.stderr
-    receipt = one_json(proc.stdout)["receipt"]
-    staged = Path(receipt["staged_path"])
-    assert staged.is_file()
-    assert staged.resolve().is_relative_to(staging.resolve())
-    assert staged.read_bytes() == PDF_BYTES
-    assert receipt["content_sha256"] == PDF_SHA256
-    assert "#" in str(staged) and "%" in str(staged)
-    assert len(str(staged)) > 200
-    # The delivered document stays inside the classic path limit.
-    assert len(str(staged)) < 260, len(str(staged))
-    assert list(staging.glob("*.part")) == []
+        assert proc.returncode == 0, proc.stderr
+        receipt = one_json(proc.stdout)["receipt"]
+        staged = Path(receipt["staged_path"])
+        assert staged.is_file()
+        assert staged.resolve().is_relative_to(staging.resolve())
+        assert staged.read_bytes() == PDF_BYTES
+        assert receipt["content_sha256"] == PDF_SHA256
+        assert "#" in str(staged) and "%" in str(staged)
+        raw_staged = str(staged)
+        logical_len = (
+            len(raw_staged[4:]) if raw_staged.startswith("\\\\?\\") else len(raw_staged)
+        )
+        assert logical_len >= 260, (logical_len, raw_staged)
+        assert list(staging.glob("*.part")) == []
+    finally:
+        # Remove the >= 260 subtree via the extended-length path so pytest's
+        # tmp_path teardown succeeds even when Windows LongPathsEnabled is off.
+        shutil.rmtree(str(cleanup_root), ignore_errors=True)
 
 
 def test_two_os_processes_race_the_rotating_durable_log(tmp_path: Path) -> None:
@@ -342,8 +355,7 @@ def test_atomic_publish_is_retried_under_a_real_sharing_hold(
             time.sleep(0.06)
         finally:
             handle.close()
-        out, err = (proc.stdout.read(), proc.stderr.read())
-        proc.wait(timeout=60)
+        out, err = proc.communicate(timeout=60)
     finally:
         stop.set()
         watcher.join(timeout=5)
@@ -378,8 +390,7 @@ def test_atomic_publish_refuses_a_hold_that_never_lifts_and_keeps_the_original(
         assert wait_for(lambda: loopback.pdf_started.is_set(), timeout=30)
         handle = destination.open("rb")
         loopback.pdf_release.set()
-        out, err = (proc.stdout.read(), proc.stderr.read())
-        proc.wait(timeout=60)
+        out, err = proc.communicate(timeout=60)
     finally:
         if handle is not None:
             handle.close()
