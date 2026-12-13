@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import redirect_stdout
 from dataclasses import asdict
 import json
+import os
 import sys
 from typing import Any, Mapping, Sequence
 
@@ -19,7 +20,7 @@ from ..adapters.company_wiki_adapter import (
 from ..cli.config import load_config
 from ..feedback import observation_contract as fb
 from ..feedback.feedback_candidate_capture import capture_missing_identity
-from ..feedback.feedback_publish import RunReceipt, command_sink, establish_identity, state_root
+from ..feedback.feedback_publish import ENV_DIR, RunReceipt, command_sink, establish_identity, state_root
 from ..observability.logger import (
     DiagnosticArgumentParser as DiagnosticArgumentParser, EntryOutcome,
     diagnostic_file_failed as diagnostic_file_failed,
@@ -73,6 +74,19 @@ def _response(**payload: Any) -> dict[str, Any]:
 # Verification-stage AdapterError codes (post-fetch local checks).
 
 
+_ENV_ENABLE_FEEDBACK = "SID_ENABLE_FEEDBACK"
+
+
+def _feedback_opted_in() -> bool:
+    """Return True when the caller explicitly opted into per-step feedback/receipts."""
+    for name in (fb.ENV_OUT, ENV_DIR, fb.ENV_RUN_ID, fb.ENV_ATTEMPT_ID):
+        if os.environ.get(name, "").strip():
+            return True
+    return os.environ.get(_ENV_ENABLE_FEEDBACK, "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def _configure_command_log(config: dict[str, Any], identity: str) -> bool:
     """Open the configured file or the existing SID-owned diagnostic location."""
     try:
@@ -103,11 +117,28 @@ def _main(
         sys.stdout.reconfigure(encoding="utf-8", errors="strict")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    run = RunReceipt(entry="adapter", version=ADAPTER_VERSION, identity=identity)
+    opted_in = _feedback_opted_in()
+    run = RunReceipt(entry="adapter", version=ADAPTER_VERSION, identity=identity, enabled=opted_in)
+    buffered_steps: list[tuple[str, dict[str, Any]]] = []
+
+    def _record_step(step_key: str, details: Mapping[str, Any]) -> None:
+        if run.enabled:
+            run.checkpoint(step_key, details)
+        else:
+            buffered_steps.append((step_key, dict(details)))
+
+    def _materialize_run() -> None:
+        if not run.enabled:
+            run.activate()
+            for step_key, details in buffered_steps:
+                run.checkpoint(step_key, details)
+            buffered_steps.clear()
+
     try:
         args = argument_parser().parse_args(argv)
     except SystemExit as refusal:
         if refusal.code:
+            _materialize_run()
             sink = None
             try:
                 sink = command_sink(ADAPTER_VERSION, identity=run.identity)
@@ -128,7 +159,7 @@ def _main(
             unavailable_notice(run, logging_available, sink)
         run.finish({"result": "not_started", "exit_code": refusal.code})
         raise
-    run.checkpoint("adapter-entry", {"stage": "config", "executed_state": "loading", "sent": "not_sent"})
+    _record_step("adapter-entry", {"stage": "config", "executed_state": "loading", "sent": "not_sent"})
     config_failure = None
     try:
         config = load_config(args.config or "config.json", required=args.config is not None)
@@ -200,14 +231,15 @@ def _main(
         sent = details.get("sent")
         if sent == "sent" or (sent == "unknown" and observed_dispatch is None):
             observed_dispatch = sent
-        run.checkpoint(step_id, details)
+        _record_step(step_id, details)
         log.debug(
             "adapter_step step_id=%s stage=%s state=%s sent=%s",
             step_id, details.get("stage"), details.get("executed_state"), sent,
         )
 
+    payload_for_feedback: dict[str, Any] | str = "adapter-entry"
     try:
-        run.checkpoint("adapter-entry", {"stage": stage, "executed_state": "awaiting_input", "sent": "not_sent"})
+        _record_step("adapter-entry", {"stage": stage, "executed_state": "awaiting_input", "sent": "not_sent"})
         # The configuration decision happens before any payload is read: a
         # malformed payload must never mask the original configuration cause.
         # Narrowing on ``config`` also lets the later request decoding index it.
@@ -215,14 +247,17 @@ def _main(
             stage = "config"
             raise config_failure or RuntimeError("configuration unavailable")
         raw_input = sys.stdin.read()
+        payload_for_feedback = raw_input
         try:
             value = parse_payload(raw_input)
         except ValueError:
             _begin_feedback(raw_input)
             raise
-        _begin_feedback(value)
-        step_id = feedback.step_id if feedback is not None else "adapter-entry"
-        run.checkpoint(step_id, {"stage": stage, "executed_state": "parsed", "sent": "not_sent"})
+        payload_for_feedback = value
+        if opted_in:
+            _begin_feedback(value)
+        step_id = feedback.step_id if feedback is not None else fb.request_step_id(args.action, value)
+        _record_step(step_id, {"stage": stage, "executed_state": "parsed", "sent": "not_sent"})
         if "acquisition_budget" in value:
             stage = "budget"
             budget = ProviderAcquisitionBudget.from_payload(value["acquisition_budget"])
@@ -242,8 +277,8 @@ def _main(
             stage = args.action
             if args.action == "discover":
                 assert request is not None
-                run.checkpoint(step_id, {"stage": stage, "executed_state": "dispatching",
-                                         "security_id": request.stock_code, "mode": request.mode, "sent": "unknown"})
+                _record_step(step_id, {"stage": stage, "executed_state": "dispatching",
+                                       "security_id": request.stock_code, "mode": request.mode, "sent": "unknown"})
                 coverage_report = None
                 with capture_steps(transport_step):
                     if hasattr(adapter, "discover_with_coverage"):
@@ -260,20 +295,25 @@ def _main(
                             if budget is None
                             else adapter.discover(request, acquisition_budget=budget)
                         )
-                run.checkpoint(step_id, {
+                _record_step(step_id, {
                     "stage": stage, "executed_state": "observed", "candidate_count": len(candidates),
                     "budget_usage": budget.usage() if budget is not None else None,
                 })
+                if coverage_report is not None and coverage_report.coverage_partial:
+                    _materialize_run()
                 published = [item.to_dict() for item in candidates]
+                security_id = request.stock_code
+                deviations = [
+                    (index, verdict)
+                    for index, payload in enumerate(published)
+                    if (verdict := fb.classify_candidate_identity(payload, security_id))[
+                        "disposition"
+                    ] == "deviation"
+                ]
+                if deviations and feedback is None:
+                    _materialize_run()
+                    _begin_feedback(value)
                 if feedback is not None:
-                    security_id = request.stock_code
-                    deviations = [
-                        (index, verdict)
-                        for index, payload in enumerate(published)
-                        if (verdict := fb.classify_candidate_identity(payload, security_id))[
-                            "disposition"
-                        ] == "deviation"
-                    ]
                     details: dict[str, Any] = {
                         "action": (
                             "discover_exact"
@@ -363,15 +403,15 @@ def _main(
                     raise ValueError("adapter_payload_json must contain an object")
                 candidate = decode_candidate(decoded)
                 stage = "fetch"
-                run.checkpoint(step_id, {"stage": stage, "executed_state": "dispatching",
-                                         "provider_document_id": candidate.provider_document_id, "sent": "unknown"})
+                _record_step(step_id, {"stage": stage, "executed_state": "dispatching",
+                                       "provider_document_id": candidate.provider_document_id, "sent": "unknown"})
                 with capture_steps(transport_step):
                     receipt = (
                         adapter.fetch(candidate, args.staging_dir)
                         if budget is None
                         else adapter.fetch(candidate, args.staging_dir, acquisition_budget=budget)
                     )
-                run.checkpoint(step_id, {
+                _record_step(step_id, {
                     "stage": "staging", "executed_state": "confirmed",
                     "provider_document_id": receipt.provider_document_id,
                     "budget_usage": budget.usage() if budget is not None else None,
@@ -401,8 +441,9 @@ def _main(
         failure = exc
         failure_stage = resolve_failure_stage(exc, stage, args.action)
         sent = sent_state(failure_stage, prior_phase=stage, observed=observed_dispatch)
+        _materialize_run()
         if feedback is None:
-            _begin_feedback("adapter-entry")
+            _begin_feedback(payload_for_feedback)
         run.checkpoint(feedback.step_id if feedback is not None else "adapter-entry", {
             "stage": failure_stage, "executed_state": "failed", "sent": sent, "cause_types": exception_types(exc),
             "budget_usage": budget.usage() if budget is not None else None,
@@ -471,9 +512,11 @@ def _main(
         unavailable_notice(run, logging_available, sink)
         return emit_adapter_failure(failure, budget)
     if result is None:  # pragma: no cover - defensive
+        _materialize_run()
         run.finish({"result": "failed", "exit_code": 1})
         unavailable_notice(run, logging_available, sink)
         return emit_adapter_failure(RuntimeError("provider produced no result"), budget)
+    log.info("adapter_finished action=%s exit_code=0", args.action)
     run.finish({"result": "completed", "exit_code": 0})
     unavailable_notice(run, logging_available, sink)
     sys.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True))

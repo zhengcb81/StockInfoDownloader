@@ -196,10 +196,10 @@ def test_cli_budgeted_real_discovery_path_reports_http_body_bytes(
         ensure_ascii=False,
     ).encode("utf-8")
     announcement = b'{"totalRecordNum":0,"announcements":[],"totalpages":1}'
-    # The confirmed-empty announcement query triggers the category-free
-    # window probe (empty-window classification), so three bodies flow
-    # through the shared budget: identity, announcement query, probe.
-    replies = iter([identity, announcement, announcement])
+    # Confirmed-empty discovery skips the redundant extra probe POST by
+    # default, so two bodies flow through the shared budget: identity and
+    # announcement query.
+    replies = iter([identity, announcement])
     monkeypatch.setattr(
         "urllib.request.urlopen",
         lambda *args, **kwargs: _Response(next(replies), "application/json"),
@@ -223,8 +223,8 @@ def test_cli_budgeted_real_discovery_path_reports_http_body_bytes(
     response = json.loads(stdout)
     assert response["candidates"] == []
     assert response["coverage"]["complete"] is True
-    assert response["coverage"]["window_state"] == "no_announcements"
-    assert response["acquisition_usage"]["response_bytes"] == len(identity) + 2 * len(
+    assert response["coverage"]["window_state"] is None
+    assert response["acquisition_usage"]["response_bytes"] == len(identity) + len(
         announcement
     )
     assert response["acquisition_usage"]["cost_usd"] == "0"

@@ -75,11 +75,20 @@ class _FileHandler(logging.FileHandler):
     def __init__(self, target: Path, max_bytes: int, backup_count: int):
         super().__init__(target, mode="a", encoding="utf-8", delay=True)
         self.target = target
+        self._pending_marker = target.with_name(target.name + ".rotating.pending")
         self.maxBytes = max_bytes
         self.backupCount = backup_count
         # Validate an unusable configured sink before replacing the active one.
         with exclusive_file(target), target.open("ab"):
             pass
+
+    def _find_pending_rotation(self) -> Path | None:
+        prefix = self.target.name + ".rotating."
+        return next(
+            (path for path in self.target.parent.iterdir()
+             if path.name.startswith(prefix) and path.name[len(prefix):].isdecimal()),
+            None,
+        )
 
     def _archive(self, pending: Path | None) -> None:
         # Move the active file first. A reader holding it cannot cause an
@@ -88,6 +97,8 @@ class _FileHandler(logging.FileHandler):
         if pending is None:
             pending = self.target.with_name(f"{stem}.{self.backupCount}")
             os.replace(self.target, pending)
+            with self._pending_marker.open("wb"):
+                pass
         index = int(pending.suffix[1:])
         while index > 1:
             old = self.target.with_name(f"{self.target.name}.{index - 1}")
@@ -100,6 +111,7 @@ class _FileHandler(logging.FileHandler):
             pending = next_pending
             index -= 1
         os.replace(pending, self.target.with_name(f"{self.target.name}.1"))
+        self._pending_marker.unlink(missing_ok=True)
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -117,20 +129,20 @@ class _FileHandler(logging.FileHandler):
             self.handleError(record)
 
     def _rotate_if_needed(self, size: int, record_bytes: int) -> None:
-        prefix = self.target.name + ".rotating."
-        pending = next(
-            (path for path in self.target.parent.iterdir()
-             if path.name.startswith(prefix) and path.name[len(prefix):].isdecimal()),
-            None,
-        )
-        if pending is not None or (size and size + record_bytes > self.maxBytes):
-            try:
-                self._archive(pending)
-            except PermissionError as exc:
-                if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33):
-                    raise
-                # A Windows reader can hold the active file or archive
-                # without delete sharing. Preserve the current record.
+        needs_rollover = bool(size and size + record_bytes > self.maxBytes)
+        if not needs_rollover and not self._pending_marker.exists():
+            return
+        pending = self._find_pending_rotation()
+        if pending is None and not needs_rollover:
+            self._pending_marker.unlink(missing_ok=True)
+            return
+        try:
+            self._archive(pending)
+        except PermissionError as exc:
+            if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            # A Windows reader can hold the active file or archive
+            # without delete sharing. Preserve the current record.
 
     def handleError(self, record: logging.LogRecord) -> None:
         first_failure = not self.reported_error

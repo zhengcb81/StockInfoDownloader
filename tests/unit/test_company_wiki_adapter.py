@@ -671,11 +671,13 @@ def test_latest_empty_window_returns_empty_with_window_state(monkeypatch):
     )
 
     # SID-G04: confirmed-empty latest discovery answers () — no exception.
+    # Default discovery skips the redundant extra category-free probe POST.
     assert candidates == ()
     assert coverage.complete is True
     assert coverage.state.value == "confirmed_empty"
-    assert coverage.window_state == "no_announcements"
+    assert coverage.window_state is None
     assert coverage.window == "2023-01-01~2026-06-01"
+    assert len(transport.requests) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -745,8 +747,9 @@ def test_cli_latest_empty_window_exits_zero_with_coverage(monkeypatch, tmp_path)
     assert payload["candidates"] == []
     assert payload["coverage"]["complete"] is True
     assert payload["coverage"]["coverage_partial"] is False
-    assert payload["coverage"]["window_state"] == "no_announcements"
+    assert payload["coverage"]["window_state"] is None
     assert payload["coverage"]["window"] == "2023-01-01~2026-06-01"
+    assert len(transport.requests) == 1
 
 
 def test_cli_six_page_replay_reports_skipped_and_duplicate_counts(

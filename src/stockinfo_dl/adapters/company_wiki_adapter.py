@@ -225,6 +225,8 @@ class StockInfoCompanyWikiAdapter:
                 call_args["fiscal_period"] = request.fiscal_period
             if request.form_type:
                 call_args["form_type"] = request.form_type
+            if request.discovery_since_date:
+                call_args["discovery_since_date"] = request.discovery_since_date
             if acquisition_budget is not None:
                 call_args["budget"] = acquisition_budget
             discover_report = getattr(self._cninfo_client, "discover_announcements_report", None)

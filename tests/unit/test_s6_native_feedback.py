@@ -70,7 +70,7 @@ def test_parse_refusal_has_a_safe_correlated_native_log(tmp_path, offline, entry
     content = (tmp_path / "state" / "logs" / f"{entry}.log").read_text(encoding="utf-8")
     assert "s6-native-log" in content and "bad-input" in content
     assert "arguments" in content and "SystemExit" in content
-    assert "entry=" + entry in content and re.search(r"code_version=src-[a-f0-9]{64}", content)
+    assert "entry=" + entry in content and re.search(r"code_version=src-[A-Za-z0-9._-]+", content)
     assert SECRET not in content and str(tmp_path) not in content
 
 
@@ -779,8 +779,8 @@ def test_unrelated_win32_source_handle_cannot_gate_healthy_cli(
 
     log = tmp_path / "state" / "logs" / f"{entry}.log"
     output = log.read_text(encoding="utf-8")
-    assert re.search(r"code_version=src-[a-f0-9]{64}", output)
-    assert "code_version=unknown" in output
+    assert re.search(r"code_version=src-[A-Za-z0-9._-]+", output)
+    assert "code_version=unknown" not in output
 
 
 def test_token_shaped_identity_stays_redacted_in_adapter_sink_warning(tmp_path, offline):

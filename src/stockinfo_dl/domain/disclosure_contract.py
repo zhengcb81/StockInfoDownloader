@@ -17,7 +17,7 @@ _SUPPORTED_MODES = (MODE_EXACT, MODE_LATEST_AS_OF)
 _COMPACT_DATE_RE = re.compile(r"\d{8}")
 
 
-def normalize_iso_date(value: Any) -> str:
+def normalize_iso_date(value: Any, *, field_name: str = "as_of_date") -> str:
     """Return one calendar date as ``YYYY-MM-DD``.
 
     The historical wire form is the ISO date, but callers also send the compact
@@ -26,7 +26,7 @@ def normalize_iso_date(value: Any) -> str:
     calendar date in either form still raises.
     """
     if not isinstance(value, str):
-        raise TypeError("as_of_date must be text")
+        raise TypeError(f"{field_name} must be text")
     text = value.strip()
     if _COMPACT_DATE_RE.fullmatch(text):
         text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
@@ -34,7 +34,7 @@ def normalize_iso_date(value: Any) -> str:
         parsed = date.fromisoformat(text)
     except ValueError as exc:
         raise ValueError(
-            "as_of_date must be an ISO calendar date (YYYY-MM-DD or YYYYMMDD)"
+            f"{field_name} must be an ISO calendar date (YYYY-MM-DD or YYYYMMDD)"
         ) from exc
     return parsed.isoformat()
 
@@ -92,6 +92,7 @@ class AdapterDiscoveryRequest:
     as_of_date: str | None = None
     fiscal_period: str | None = None
     form_type: str | None = None
+    discovery_since_date: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("stock_code", "stock_name", "document_kind", "suffix"):
@@ -112,6 +113,17 @@ class AdapterDiscoveryRequest:
             # ``YYYYMMDD`` is the same day as the ISO form and is normalized
             # rather than rejected (SID-G08).
             object.__setattr__(self, "as_of_date", normalize_iso_date(as_of))
+
+        since = self.discovery_since_date
+        if since is not None:
+            normalized_since = normalize_iso_date(
+                since, field_name="discovery_since_date"
+            )
+            object.__setattr__(self, "discovery_since_date", normalized_since)
+            if self.as_of_date is not None and normalized_since > self.as_of_date:
+                raise ValueError(
+                    "discovery_since_date must not be after as_of_date"
+                )
 
         if mode == MODE_LATEST_AS_OF:
             if self.as_of_date is None:

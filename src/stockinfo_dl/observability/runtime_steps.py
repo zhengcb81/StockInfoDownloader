@@ -3,9 +3,9 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
-from hashlib import sha256
-from pathlib import Path
 from typing import Any, Callable, Mapping
+
+from ..domain.disclosure_contract import ADAPTER_VERSION
 
 
 StepRecorder = Callable[[Mapping[str, Any]], None]
@@ -40,19 +40,5 @@ def exception_types(error: BaseException) -> list[str]:
 
 @lru_cache(maxsize=1)
 def implementation_version() -> str:
-    """Return the complete runtime fingerprint or unknown if it cannot be read.
-
-    A source file used only for the fingerprint may be absent or temporarily
-    locked. This diagnostic metadata must never stop a healthy CLI, and a
-    partial digest must never claim to identify the running implementation.
-    """
-    try:
-        root = Path(__file__).resolve().parents[1]
-        digest = sha256()
-        for source in sorted(root.rglob("*.py")):
-            stable_name = source.relative_to(root).as_posix()
-            digest.update(stable_name.encode("utf-8") + b"\0")
-            digest.update(source.read_bytes())
-    except OSError:
-        return "unknown"
-    return "src-" + digest.hexdigest()
+    """Return the static runtime version tag without walking repository files."""
+    return f"src-{ADAPTER_VERSION}"

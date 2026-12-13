@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+import os
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -64,6 +65,10 @@ STOCK_DIRECTORY_PATH = C.STOCK_DIRECTORY_PATH
 STOCK_DIRECTORY_URL = C.STOCK_DIRECTORY_URL
 
 
+# Opt-in env flag to run the extra category-free history probe on empty windows.
+_ENV_PROBE_EMPTY_WINDOW = "SID_PROBE_EMPTY_WINDOW"
+
+
 def market_column(stock_code: str) -> str:
     """Return the CNINFO ``column`` for one security code.
 
@@ -113,6 +118,8 @@ class CninfoAnnouncementClient:
         timeout_seconds: float = 20.0,
         announcement_endpoint: str | None = None,
         latest_window_years: int = LATEST_WINDOW_YEARS,
+        probe_empty_window: bool | None = None,
+        retry_delays: tuple[float, ...] | None = None,
     ) -> None:
         if (
             isinstance(latest_window_years, bool)
@@ -125,13 +132,25 @@ class CninfoAnnouncementClient:
                 retryable=False,
             )
         self._latest_window_years = latest_window_years
+        self._probe_empty_window = probe_empty_window
+        transport_kwargs: dict[str, object] = {}
+        if retry_delays is not None:
+            transport_kwargs["retry_delays"] = retry_delays
         self._transport = CninfoHttpTransport(
             user_agent=user_agent, timeout_seconds=timeout_seconds,
             announcement_endpoint=announcement_endpoint or ANNOUNCEMENT_API_ENDPOINT,
+            **transport_kwargs,  # type: ignore[arg-type]
         )
         # ``code -> (orgId, current code)`` built from the official directory.
         # One fetch per client; only Beijing lookups ever populate it.
         self._directory: dict[str, tuple[str, str]] | None = None
+
+    def _should_probe_empty_window(self) -> bool:
+        if self._probe_empty_window is not None:
+            return bool(self._probe_empty_window)
+        return os.environ.get(_ENV_PROBE_EMPTY_WINDOW, "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
 
     def discover_announcements(
         self,
@@ -145,6 +164,7 @@ class CninfoAnnouncementClient:
         as_of_date: str | None = None,
         fiscal_period: str | None = None,
         form_type: str | None = None,
+        discovery_since_date: str | None = None,
     ) -> tuple[list[CninfoAnnouncement], LoadState]:
         """Discover announcements for one bounded window (list compat entry).
 
@@ -155,9 +175,10 @@ class CninfoAnnouncementClient:
         ``as_of_date is None`` keeps the historical exact behaviour: one
         ``[fy-01-01, fy+1-12-31]`` window filtered on the requested year.
         ``as_of_date`` selects the latest mode: a single multi-natural-year
-        window ending at ``as_of_date``.  ``max_pages=None`` (the default)
-        reads the window to the end; an explicit cap stops with the records
-        read so far and never raises.
+        window ending at ``as_of_date`` (or ``[discovery_since_date, as_of_date]``
+        when an incremental lower bound is supplied).  ``max_pages=None`` (the
+        default) reads the window to the end; an explicit cap stops with the
+        records read so far and never raises.
         """
         report = self._discover_window(
             stock_code=stock_code,
@@ -169,6 +190,7 @@ class CninfoAnnouncementClient:
             as_of_date=as_of_date,
             fiscal_period=fiscal_period,
             form_type=form_type,
+            discovery_since_date=discovery_since_date,
             lenient=False,
         )
         return list(report.records), report.state
@@ -185,6 +207,7 @@ class CninfoAnnouncementClient:
         as_of_date: str | None = None,
         fiscal_period: str | None = None,
         form_type: str | None = None,
+        discovery_since_date: str | None = None,
     ) -> DiscoveryReport:
         """Discover announcements and report honest coverage facts.
 
@@ -194,10 +217,8 @@ class CninfoAnnouncementClient:
         budget runs out, the transport breaks mid-read, or the upstream keeps
         repeating one page, the records seen so far are returned with
         ``coverage_partial=True`` and a stable ``coverage_reason`` instead of an
-        exception.  ``window_state`` classifies a confirmed-empty read as
-        ``window_empty`` (CNINFO has announcements, with no match for the
-        requested window and filters) or ``no_announcements`` (CNINFO's
-        date-unrestricted history contains no announcements for the company).
+        exception.  ``window_state`` classifies a confirmed-empty read when
+        raw rows were seen or when the optional archive probe is enabled.
         """
         return self._discover_window(
             stock_code=stock_code,
@@ -209,6 +230,7 @@ class CninfoAnnouncementClient:
             as_of_date=as_of_date,
             fiscal_period=fiscal_period,
             form_type=form_type,
+            discovery_since_date=discovery_since_date,
             lenient=True,
         )
 
@@ -224,6 +246,7 @@ class CninfoAnnouncementClient:
         as_of_date: str | None,
         fiscal_period: str | None,
         form_type: str | None,
+        discovery_since_date: str | None = None,
         lenient: bool,
     ) -> DiscoveryReport:
         """One shared pagination engine for exact and latest windows.
@@ -238,6 +261,16 @@ class CninfoAnnouncementClient:
         # here: a pre-migration BSE code returns zero rows for the live feed and
         # would otherwise be reported as a confirmed-empty company (SID-G06).
         stock_code = self._current_bse_code(stock_code, budget)
+        since_date: date | None = None
+        if discovery_since_date is not None:
+            try:
+                since_date = date.fromisoformat(discovery_since_date)
+            except (TypeError, ValueError) as exc:
+                raise CninfoApiError(
+                    f"discovery_since_date must be an ISO calendar date: {discovery_since_date!r}",
+                    error_code="client_error",
+                    retryable=False,
+                ) from exc
         if as_of_date is not None:
             try:
                 as_of = date.fromisoformat(as_of_date)
@@ -247,7 +280,16 @@ class CninfoAnnouncementClient:
                     error_code="client_error",
                     retryable=False,
                 ) from exc
-            window_start = date(as_of.year - self._latest_window_years, 1, 1)
+            if since_date is not None:
+                if since_date > as_of:
+                    raise CninfoApiError(
+                        "discovery_since_date must not be after as_of_date",
+                        error_code="client_error",
+                        retryable=False,
+                    )
+                window_start = since_date
+            else:
+                window_start = date(as_of.year - self._latest_window_years, 1, 1)
             se_date = f"{window_start.isoformat()}~{as_of.isoformat()}"
 
             def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
@@ -268,7 +310,11 @@ class CninfoAnnouncementClient:
                     error_code="client_error",
                     retryable=False,
                 )
-            se_date = f"{fiscal_year}-01-01~{fiscal_year + 1}-12-31"
+            start_date = date(fiscal_year, 1, 1)
+            end_date = date(fiscal_year + 1, 12, 31)
+            if since_date is not None:
+                start_date = min(max(start_date, since_date), end_date)
+            se_date = f"{start_date.isoformat()}~{end_date.isoformat()}"
 
             def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
                 records, _state, meta = filter_page(
@@ -471,13 +517,16 @@ class CninfoAnnouncementClient:
             state = LoadState.READY
         window_state: str | None = None
         if complete and not records:
-            window_state, probe_diagnostic = self._probe_window_state(
-                stock_code=stock_code,
-                org_id=org_id,
-                budget=budget,
-            )
-            if probe_diagnostic is not None:
-                diagnostics.append(probe_diagnostic)
+            if self._should_probe_empty_window():
+                window_state, probe_diagnostic = self._probe_window_state(
+                    stock_code=stock_code,
+                    org_id=org_id,
+                    budget=budget,
+                )
+                if probe_diagnostic is not None:
+                    diagnostics.append(probe_diagnostic)
+            elif covered_raw > 0:
+                window_state = WINDOW_STATE_EMPTY
         return DiscoveryReport(
             records=tuple(records),
             state=state,

@@ -864,7 +864,7 @@ def test_confirmed_empty_window_is_classified_by_the_category_free_probe(
     )
     monkeypatch.setattr("urllib.request.urlopen", transport)
 
-    report = CninfoAnnouncementClient().discover_announcements_report(
+    report = CninfoAnnouncementClient(probe_empty_window=True).discover_announcements_report(
         stock_code="600000",
         org_id="gshk0001211",
         document_kind="annual_report",
@@ -895,7 +895,7 @@ def test_failed_probe_leaves_window_state_unverified_with_diagnostic(monkeypatch
     )
     monkeypatch.setattr("urllib.request.urlopen", transport)
 
-    report = CninfoAnnouncementClient().discover_announcements_report(
+    report = CninfoAnnouncementClient(probe_empty_window=True).discover_announcements_report(
         stock_code="600000",
         org_id="gshk0001211",
         document_kind="annual_report",

@@ -79,6 +79,12 @@ def decode_discovery(
         raise ValueError("fiscal_year is required for CN discovery")
     raw_as_of = value.get("as_of_date")
     as_of_date = None if raw_as_of is None else normalize_iso_date(raw_as_of)
+    raw_since = value.get("discovery_since_date")
+    discovery_since_date = (
+        None
+        if raw_since is None
+        else normalize_iso_date(raw_since, field_name="discovery_since_date")
+    )
     # Optional provider-local hint.  company-wiki never sends it; when it is
     # present the adapter skips the downloader's org-id resolution path.
     return AdapterDiscoveryRequest(
@@ -93,4 +99,5 @@ def decode_discovery(
         as_of_date=as_of_date,
         fiscal_period=value.get("fiscal_period"),
         form_type=value.get("form_type"),
+        discovery_since_date=discovery_since_date,
     )

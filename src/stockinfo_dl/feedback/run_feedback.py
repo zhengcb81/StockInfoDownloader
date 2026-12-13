@@ -28,17 +28,49 @@ def task_step_id(task_key: Mapping[str, Any]) -> str:
 class RunReceipt:
     """One owner run ledger, independent of any observation destination."""
 
-    def __init__(self, *, entry: str, version: str, identity: tuple[str, str] | None = None):
+    def __init__(
+        self,
+        *,
+        entry: str,
+        version: str,
+        identity: tuple[str, str] | None = None,
+        enabled: bool = True,
+    ):
         self.identity = identity if identity is not None else establish_identity()
         self.root = state_root()
-        self.available = write_startup_receipt(*self.identity, root=self.root, entry=entry, version=version)
+        self._entry = entry
+        self._version = version
+        self._enabled = enabled
+        self.available = (
+            write_startup_receipt(*self.identity, root=self.root, entry=entry, version=version)
+            if enabled
+            else True
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def activate(self) -> bool:
+        """Materialize a deferred receipt on demand (e.g., on failure)."""
+        if self._enabled:
+            return self.available
+        self._enabled = True
+        self.available = write_startup_receipt(
+            *self.identity, root=self.root, entry=self._entry, version=self._version
+        )
+        return self.available
 
     def checkpoint(self, step_id: str, details: Mapping[str, Any]) -> bool:
+        if not self._enabled:
+            return True
         written = write_checkpoint(*self.identity, step_id, details, root=self.root)
         self.available = self.available and written
         return written
 
     def finish(self, terminal: Mapping[str, Any]) -> bool:
+        if not self._enabled:
+            return True
         written = finish_receipt(*self.identity, terminal, root=self.root)
         self.available = self.available and written
         return written

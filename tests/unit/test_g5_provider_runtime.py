@@ -720,11 +720,16 @@ def test_identity_transport_failure_keeps_code_retryable_and_measured_usage(
     from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     identity = _identity_payload(pad=64)
-    transport = _Transport(identity, URLError("connection refused"))
+    transport = _Transport(
+        identity,
+        URLError("connection refused"),
+        URLError("connection refused"),
+        URLError("connection refused"),
+    )
     monkeypatch.setattr("urllib.request.urlopen", transport)
     budget = _budget(byte_limit=len(identity) + 4096)
     adapter = StockInfoCompanyWikiAdapter(
-        None, cninfo_client=CninfoAnnouncementClient()
+        None, cninfo_client=CninfoAnnouncementClient(retry_delays=(0.0, 0.0))
     )
 
     with pytest.raises(AdapterError) as caught:
@@ -734,7 +739,7 @@ def test_identity_transport_failure_keeps_code_retryable_and_measured_usage(
     assert caught.value.retryable is True
     assert budget.response_bytes_used == len(identity)
     assert transport.identity_calls == 1
-    assert transport.announcement_calls == 1
+    assert transport.announcement_calls == 3
 
 
 def test_cli_reports_identity_transport_failure_with_measured_usage(monkeypatch):
@@ -743,7 +748,12 @@ def test_cli_reports_identity_transport_failure_with_measured_usage(monkeypatch)
     from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 
     identity = _identity_payload(pad=64)
-    transport = _Transport(identity, URLError("connection refused"))
+    transport = _Transport(
+        identity,
+        URLError("connection refused"),
+        URLError("connection refused"),
+        URLError("connection refused"),
+    )
     monkeypatch.setattr("urllib.request.urlopen", transport)
     with _owned_root() as root:
         config = _write_config(root)
@@ -752,7 +762,7 @@ def test_cli_reports_identity_transport_failure_with_measured_usage(monkeypatch)
             cli,
             "_build_adapter",
             lambda _config: StockInfoCompanyWikiAdapter(
-                None, cninfo_client=CninfoAnnouncementClient()
+                None, cninfo_client=CninfoAnnouncementClient(retry_delays=(0.0, 0.0))
             ),
         )
         code, stdout, stderr = _invoke(

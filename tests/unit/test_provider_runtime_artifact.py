@@ -190,7 +190,9 @@ def test_artifact_runtime_has_no_browser_or_downloader_modules(artifact):
     assert not (artifact_root / "main.py").exists()
 
 
-@pytest.mark.parametrize("feedback_mode", ["default", "enabled", "unwritable", "invalid_context"])
+@pytest.mark.parametrize(
+    "feedback_mode", ["default", "opted_in", "enabled", "unwritable", "invalid_context"]
+)
 def test_artifact_discover_and_fetch_work_from_an_empty_cwd(
     artifact, tmp_path, feedback_mode
 ):
@@ -232,12 +234,15 @@ def test_artifact_discover_and_fetch_work_from_an_empty_cwd(
     if feedback_mode == "unwritable":
         discover_out.mkdir()
         fetch_out.mkdir()
-    discover_feedback = (
-        {"RESEARCH_FEEDBACK_OUT": discover_out} if feedback_mode != "default" else {}
-    )
-    fetch_feedback = (
-        {"RESEARCH_FEEDBACK_OUT": fetch_out} if feedback_mode != "default" else {}
-    )
+    if feedback_mode == "opted_in":
+        discover_feedback = {"SID_ENABLE_FEEDBACK": "1"}
+        fetch_feedback = {"SID_ENABLE_FEEDBACK": "1"}
+    elif feedback_mode != "default":
+        discover_feedback = {"RESEARCH_FEEDBACK_OUT": discover_out}
+        fetch_feedback = {"RESEARCH_FEEDBACK_OUT": fetch_out}
+    else:
+        discover_feedback = {}
+        fetch_feedback = {}
 
     if feedback_mode == "invalid_context":
         discover_feedback["RESEARCH_FEEDBACK_RUN_ID"] = "not/a/logical/id"
@@ -330,6 +335,10 @@ def test_artifact_discover_and_fetch_work_from_an_empty_cwd(
         assert not discover_out.exists() and not fetch_out.exists()
         assert not Path(str(discover_out) + ".details.jsonl").exists()
         assert not Path(str(fetch_out) + ".details.jsonl").exists()
+        assert list((state / "observations").glob("*.ready")) == []
+        assert list((state / "runs").glob("*.json")) == []
+    elif feedback_mode == "opted_in":
+        assert not discover_out.exists() and not fetch_out.exists()
         markers = [
             json.loads(path.read_bytes()) for path in (state / "observations").glob("*.ready")
         ]
