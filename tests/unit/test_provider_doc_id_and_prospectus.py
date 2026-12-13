@@ -12,12 +12,17 @@ from urllib.parse import parse_qs
 
 import pytest
 
+from src.stockinfo_dl.adapters import cninfo_api as cninfo_api_mod
 from src.stockinfo_dl.adapters.cninfo_api import CninfoAnnouncementClient
 from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
 from src.stockinfo_dl.cli import company_wiki_adapter_cli as adapter_cli
 from src.stockinfo_dl.cli.adapter_input import decode_candidate, decode_discovery
 from src.stockinfo_dl.domain import constants as C
-from src.stockinfo_dl.domain.cninfo_records import filter_latest_page, filter_page
+from src.stockinfo_dl.domain.cninfo_records import (
+    filter_latest_page,
+    filter_page,
+    parse_announcement,
+)
 from src.stockinfo_dl.domain.disclosure_contract import (
     AdapterDiscoveryRequest,
     DisclosureCandidate,
@@ -306,8 +311,14 @@ def test_cli_discover_honors_provider_document_id(
         ("杭州海康威视数字技术股份有限公司首次公开发行股票招股说明书", False),
         ("贵州茅台酒股份有限公司首次公开发行股票招股说明书", False),
         ("首次公开发行股票并在科创板上市 招股说明书（注册稿）", False),
+        ("首次公开发行股票招股说明书暨上市公告书", False),
         ("首次公开发行股票招股说明书（修订版）", True),
         ("2019年首次公开发行股票招股说明书", False),
+        ("首次公开发行股票并在科创板上市招股说明书（2020年半年报财务数据更新版）", False),
+        ("首次公开发行股票招股说明书（2021年年报更新版）", False),
+        ("首次公开发行股票招股说明书（2020年一季报更新版）", False),
+        ("首次公开发行股票并在科创板上市<em>招股</em><em>说明书</em>", False),
+        ("首次公开发行股票并在科创板上市<EM>招股说明书</EM>", False),
     ],
 )
 def test_report_metadata_classifies_official_ipo_prospectus_titles(
@@ -315,14 +326,14 @@ def test_report_metadata_classifies_official_ipo_prospectus_titles(
 ) -> None:
     assert report_metadata(
         title, category="category_sf_szsh", filing_date="2019-07-08"
-    ) == ("prospectus", None, "prospectus", "IPO", expected_amended)
+    ) == ("prospectus", None, "prospectus", "UNKNOWN", expected_amended)
 
     resolved = resolve_report_metadata(
         title, category="prospectus", filing_date="2019-07-08"
     )
     assert resolved.document_kind == "prospectus"
     assert resolved.form_type == "prospectus"
-    assert resolved.fiscal_period == "IPO"
+    assert resolved.fiscal_period == "UNKNOWN"
     assert resolved.fiscal_year is None
     assert resolved.year_basis == "unknown"
     assert resolved.amended is expected_amended
@@ -333,6 +344,21 @@ def test_report_metadata_classifies_official_ipo_prospectus_titles(
     [
         "董事、监事、高级管理人员对首次公开发行股票招股说明书的确认意见",
         "关于刊发H股招股说明书的公告",
+        "关于刊登H股招股说明书的公告",
+        "中微公司：关于刊登H股招股说明书的公告",
+        "关于<em>招股</em><em>说明书</em>的确认意见",
+        "招股说明书修订公告",
+        "招股说明书修订公告（更新后）",
+        "招股说明书差异对照表",
+        "招股说明书签署页",
+        "招股说明书签字盖章页",
+        "关于招股说明书的专项报告",
+        "首次公开发行股票招股说明书附件",
+        "首次公开发行股票招股说明书附表",
+        "招股说明书财务数据复核报告",
+        "招股说明书审阅报告",
+        "首次公开发行股票招股说明书保荐工作报告",
+        "关于招股说明书的保荐报告",
         "首次公开发行股票并在科创板上市招股说明书摘要",
         "首次公开发行股票并在创业板上市招股说明书附录",
         "首次公开发行股票招股说明书提示性公告",
@@ -374,11 +400,12 @@ def test_cninfo_request_body_for_prospectus_uses_category_sf_and_searchkey() -> 
     params = parse_qs(prospectus_body.decode("utf-8"), keep_blank_values=True)
     assert params["category"] == ["category_sf_szsh"]
     assert params["searchkey"] == ["招股说明书"]
+    assert params["isHLtitle"] == ["false"]
     assert params["column"] == ["sse"]
     assert params["stock"] == ["688012,9900038991"]
     assert params["seDate"] == ["1990-01-01~2026-06-01"]
 
-    # Periodic requests remain unchanged (no searchkey injected).
+    # Periodic requests remain unchanged (no searchkey injected, isHLtitle=true).
     annual_body = client._build_request_body(
         stock_code="688012",
         org_id="9900038991",
@@ -389,6 +416,7 @@ def test_cninfo_request_body_for_prospectus_uses_category_sf_and_searchkey() -> 
     )
     annual_params = parse_qs(annual_body.decode("utf-8"), keep_blank_values=True)
     assert annual_params["category"] == ["category_ndbg_szsh"]
+    assert annual_params["isHLtitle"] == ["true"]
     assert "searchkey" not in annual_params
 
 
@@ -473,8 +501,9 @@ def test_prospectus_exact_without_fiscal_year_uses_1990_to_today_and_since_date(
         }
     )
     monkeypatch.setattr("urllib.request.urlopen", transport)
+    china_day = date(2026, 12, 14)
+    monkeypatch.setattr(cninfo_api_mod, "_china_today", lambda: china_day)
 
-    today_iso = date.today().isoformat()
     client = CninfoAnnouncementClient()
     report = client.discover_announcements_report(
         stock_code="688012",
@@ -482,7 +511,7 @@ def test_prospectus_exact_without_fiscal_year_uses_1990_to_today_and_since_date(
         document_kind="prospectus",
         fiscal_year=None,
     )
-    assert transport.requests[0]["seDate"] == [f"1990-01-01~{today_iso}"]
+    assert transport.requests[0]["seDate"] == ["1990-01-01~2026-12-14"]
     assert [r.announcement_id for r in report.records] == ["1206458732"]
 
     report_since = client.discover_announcements_report(
@@ -492,8 +521,270 @@ def test_prospectus_exact_without_fiscal_year_uses_1990_to_today_and_since_date(
         fiscal_year=None,
         discovery_since_date="2019-07-01",
     )
-    assert transport.requests[1]["seDate"] == [f"2019-07-01~{today_iso}"]
+    assert transport.requests[1]["seDate"] == ["2019-07-01~2026-12-14"]
     assert [r.announcement_id for r in report_since.records] == ["1206458732"]
+
+
+def test_exact_prospectus_honors_as_of_date_cutoff_and_caps_se_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft_before = replay_row(
+        "1206400001",
+        title="首次公开发行股票并在科创板上市招股说明书（注册稿）",
+        sec_code="688012",
+        org_id="9900038991",
+        ms=_cninfo_ms(2019, 6, 28),
+    )
+    final_after = replay_row(
+        "1206458732",
+        title="首次公开发行股票并在科创板上市招股说明书",
+        sec_code="688012",
+        org_id="9900038991",
+        ms=_cninfo_ms(2019, 7, 8),
+    )
+    transport = ReplayTransport(
+        pages={
+            "1": {
+                "totalRecordNum": 2,
+                "totalpages": 1,
+                "hasMore": False,
+                "announcements": [draft_before, final_after],
+            }
+        }
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    adapter = StockInfoCompanyWikiAdapter(None, cninfo_client=CninfoAnnouncementClient())
+    # Exact prospectus with fiscal_year=None and as_of_date="2019-07-01"
+    candidates, report = adapter.discover_with_coverage(
+        AdapterDiscoveryRequest(
+            stock_code="688012",
+            stock_name="中微公司",
+            document_kind="prospectus",
+            fiscal_year=None,
+            org_id="9900038991",
+            mode="exact",
+            as_of_date="2019-07-01",
+        )
+    )
+    assert transport.requests[0]["seDate"] == ["1990-01-01~2019-07-01"]
+    assert report.window == "1990-01-01~2019-07-01"
+    assert [c.provider_document_id for c in candidates] == ["1206400001"]
+
+    # Exact prospectus with integer fiscal_year=2019 and as_of_date="2019-07-01"
+    candidates_fy, report_fy = adapter.discover_with_coverage(
+        AdapterDiscoveryRequest(
+            stock_code="688012",
+            stock_name="中微公司",
+            document_kind="prospectus",
+            fiscal_year=2019,
+            org_id="9900038991",
+            mode="exact",
+            as_of_date="2019-07-01",
+        )
+    )
+    assert transport.requests[1]["seDate"] == ["2019-01-01~2019-07-01"]
+    assert report_fy.window == "2019-01-01~2019-07-01"
+    assert [c.provider_document_id for c in candidates_fy] == ["1206400001"]
+
+    # Exact prospectus with as_of_date before fiscal_year window -> empty, no HTTP
+    calls_before = len(transport.requests)
+    empty_cands, empty_report = adapter.discover_with_coverage(
+        AdapterDiscoveryRequest(
+            stock_code="688012",
+            stock_name="中微公司",
+            document_kind="prospectus",
+            fiscal_year=2019,
+            org_id="9900038991",
+            mode="exact",
+            as_of_date="2018-12-31",
+        )
+    )
+    assert empty_cands == ()
+    assert empty_report.state == LoadState.CONFIRMED_EMPTY
+    assert empty_report.pages_read == 0
+    assert len(transport.requests) == calls_before
+
+
+def test_em_highlighted_cninfo_prospectus_titles_strip_html_end_to_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _cli_env(monkeypatch, tmp_path)
+    split_em = replay_row(
+        "1206458732",
+        title="首次公开发行股票并在科创板上市<em>招股</em><em>说明书</em>",
+        sec_code="688012",
+        org_id="9900038991",
+        ms=_cninfo_ms(2019, 7, 8),
+    )
+    whole_em = replay_row(
+        "1206458733",
+        title="首次公开发行股票并在科创板上市<em>招股说明书</em>（注册稿）",
+        sec_code="688012",
+        org_id="9900038991",
+        ms=_cninfo_ms(2019, 6, 28),
+    )
+    transport = ReplayTransport(
+        pages={
+            "1": {
+                "totalRecordNum": 2,
+                "totalpages": 1,
+                "hasMore": False,
+                "announcements": [split_em, whole_em],
+            }
+        }
+    )
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    adapter = StockInfoCompanyWikiAdapter(None, cninfo_client=CninfoAnnouncementClient())
+    candidates, _report = adapter.discover_with_coverage(
+        AdapterDiscoveryRequest(
+            stock_code="688012",
+            stock_name="中微公司",
+            document_kind="prospectus",
+            fiscal_year=None,
+            org_id="9900038991",
+            mode="latest_as_of",
+            as_of_date="2026-06-01",
+        )
+    )
+    assert transport.requests[0]["isHLtitle"] == ["false"]
+    assert [c.provider_document_id for c in candidates] == ["1206458732", "1206458733"]
+    assert candidates[0].title == "首次公开发行股票并在科创板上市招股说明书"
+    assert candidates[1].title == "首次公开发行股票并在科创板上市招股说明书（注册稿）"
+    assert all("<em>" not in c.title.lower() and "</em>" not in c.title.lower() for c in candidates)
+
+    pdf_bytes = b"%PDF-1.7\n" + b"H" * (C.MIN_FILE_SIZE + 512)
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda *_a, **_kw: _FakePdfResponse(pdf_bytes),
+    )
+    receipt = adapter.fetch(candidates[0], tmp_path / "staging")
+    staged_name = Path(receipt.staged_path).name
+    assert "em" not in staged_name.lower()
+    assert "招股说明书" in staged_name
+
+
+def test_prospectus_fiscal_period_filtering_stays_consistent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ipo = replay_row(
+        "1206458732",
+        title="首次公开发行股票并在科创板上市招股说明书",
+        sec_code="688012",
+        org_id="9900038991",
+        ms=_cninfo_ms(2019, 7, 8),
+    )
+    page = {
+        "totalRecordNum": 1,
+        "totalpages": 1,
+        "hasMore": False,
+        "announcements": [ipo],
+    }
+
+    for requested_period in ("IPO", "FY", "UNKNOWN"):
+        latest_records, _meta = filter_latest_page(
+            page,
+            stock_code="688012",
+            document_kind="prospectus",
+            cutoff="2026-06-01",
+            fiscal_period=requested_period,
+            form_type=None,
+        )
+        assert latest_records == []
+
+        exact_records, _state, _meta2 = filter_page(
+            page,
+            stock_code="688012",
+            document_kind="prospectus",
+            fiscal_year=None,
+            fiscal_period=requested_period,
+        )
+        assert exact_records == []
+
+    transport = ReplayTransport(pages={"1": page})
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+    adapter = StockInfoCompanyWikiAdapter(None, cninfo_client=CninfoAnnouncementClient())
+    assert (
+        adapter.discover(
+            AdapterDiscoveryRequest(
+                stock_code="688012",
+                stock_name="中微公司",
+                document_kind="prospectus",
+                fiscal_year=None,
+                org_id="9900038991",
+                mode="latest_as_of",
+                as_of_date="2026-06-01",
+                fiscal_period="IPO",
+            )
+        )
+        == ()
+    )
+
+
+def test_parse_row_guards_whitespace_adjunct_type_and_null_adjunct_url() -> None:
+    ws_adjunct = dict(
+        replay_row(
+            "1206458732",
+            title="首次公开发行股票并在科创板上市招股说明书",
+            sec_code="688012",
+            org_id="9900038991",
+            ms=_cninfo_ms(2019, 7, 8),
+        ),
+        adjunctType="   ",
+    )
+    null_url = dict(
+        replay_row(
+            "1206458733",
+            title="首次公开发行股票并在科创板上市招股说明书",
+            sec_code="688012",
+            org_id="9900038991",
+            ms=_cninfo_ms(2019, 7, 8),
+        ),
+        adjunctUrl=None,
+    )
+    null_title = dict(
+        replay_row(
+            "1206458734",
+            title="首次公开发行股票并在科创板上市招股说明书",
+            sec_code="688012",
+            org_id="9900038991",
+            ms=_cninfo_ms(2019, 7, 8),
+        ),
+        announcementTitle=None,
+    )
+
+    parsed_ws = parse_announcement(ws_adjunct, stock_code="688012")
+    assert parsed_ws is not None
+    assert parsed_ws.adjunct_type == "PDF"
+    assert parse_announcement(null_url, stock_code="688012") is None
+    assert parse_announcement(null_title, stock_code="688012") is None
+
+    payload = {
+        "totalRecordNum": 3,
+        "totalpages": 1,
+        "hasMore": False,
+        "announcements": [ws_adjunct, null_url, null_title],
+    }
+    latest_records, latest_meta = filter_latest_page(
+        payload,
+        stock_code="688012",
+        document_kind="prospectus",
+        cutoff="2026-06-01",
+        fiscal_period=None,
+        form_type=None,
+    )
+    assert [r.announcement_id for r in latest_records] == ["1206458732"]
+    assert latest_meta.skipped_records == 2
+
+    exact_records, _state, exact_meta = filter_page(
+        payload,
+        stock_code="688012",
+        document_kind="prospectus",
+        fiscal_year=None,
+    )
+    assert [r.announcement_id for r in exact_records] == ["1206458732"]
+    assert exact_meta.skipped_records == 2
 
 
 def test_filter_page_and_filter_latest_page_prospectus_guards() -> None:

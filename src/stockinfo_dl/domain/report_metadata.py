@@ -51,6 +51,9 @@ _SHORT_QUARTER_RE = re.compile(_SHORT_QUARTER)
 _QUARTER_NUMBERS = dict(zip("一二三四1234", "12341234"))
 
 _AMENDED_TOKENS = ("修订", "更正", "更新后", "修正版", "调整后")
+_EM_TAG_RE = re.compile(r"</?em>", re.IGNORECASE)
+_ISSUER_PREFIX_RE = re.compile(r"^[^:：]{1,30}[:：]")
+_TRAILING_PARENS_RE = re.compile(r"(?:[（(][^）()]*[）)])+$")
 
 # ``中报`` must not fire inside "中报告"; 中期报告 is matched separately.
 _SEMI_RE = re.compile(r"半年度报告|半年报|中期报告|中报(?!告)")
@@ -83,6 +86,17 @@ _PROSPECTUS_SATELLITE_TOKENS = (
     "审核",
     "意见书",
     "备查",
+    "对照表",
+    "附件",
+    "附表",
+    "签署",
+    "签字",
+    "盖章",
+    "专项报告",
+    "复核报告",
+    "审阅报告",
+    "工作报告",
+    "保荐报告",
 )
 
 # Normalized kind for the official CNINFO category tokens, so a caller may
@@ -145,8 +159,7 @@ def report_metadata(
     ``quarterly_report`` / ``prospectus`` / ``other``; ``fiscal_year`` is
     ``None`` when the title does not state one and ``category`` +
     ``filing_date`` cannot uniquely attribute it (callers must never invent it);
-    ``fiscal_period`` is ``FY`` / ``H1`` / ``Q1`` through ``Q4`` / ``IPO`` /
-    ``UNKNOWN``.
+    ``fiscal_period`` is ``FY`` / ``H1`` / ``Q1`` through ``Q4`` / ``UNKNOWN``.
     """
     return resolve_report_metadata(
         title, category=category, filing_date=filing_date
@@ -230,12 +243,17 @@ def resolve_report_metadata(
 
 
 def _compact(title: str) -> str:
+    # Strip CNINFO search-highlight tags (e.g. ``<em>招股</em><em>说明书</em>``)
+    # before NFKC + whitespace folding so raw upstream titles classify cleanly.
+    cleaned = _EM_TAG_RE.sub("", title)
     # NFKC folds full-width spaces/digits; split() then removes every run of
     # whitespace so ``2024　年`` and ``2024 年`` behave like ``2024年``.
-    return "".join(unicodedata.normalize("NFKC", title).split())
+    return "".join(unicodedata.normalize("NFKC", cleaned).split())
 
 
 def _classify(compact: str) -> tuple[str, str, str]:
+    if _is_prospectus(compact):
+        return "prospectus", "prospectus", "UNKNOWN"
     if _SEMI_RE.search(compact) is not None:
         return "semi_annual_report", "interim_report", "H1"
     quarter = _QUARTER_RE.search(compact)
@@ -249,13 +267,17 @@ def _classify(compact: str) -> tuple[str, str, str]:
         return "quarterly_report", "quarterly_report", "UNKNOWN"
     if annual:
         return "annual_report", "annual_report", "FY"
-    if _is_prospectus(compact):
-        return "prospectus", "prospectus", "IPO"
     return "other", "other", "UNKNOWN"
 
 
 def _is_prospectus(compact: str) -> bool:
     if _PROSPECTUS_TOKEN not in compact:
+        return False
+    without_issuer = _ISSUER_PREFIX_RE.sub("", compact)
+    if compact.startswith("关于") or without_issuer.startswith("关于"):
+        return False
+    stem = _TRAILING_PARENS_RE.sub("", compact)
+    if stem.endswith("公告"):
         return False
     remainder = compact.replace(_PROSPECTUS_TOKEN, "")
     return not any(marker in remainder for marker in _PROSPECTUS_SATELLITE_TOKENS)

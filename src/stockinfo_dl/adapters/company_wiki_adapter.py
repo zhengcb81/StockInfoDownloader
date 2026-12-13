@@ -219,6 +219,8 @@ class StockInfoCompanyWikiAdapter:
                 call_args["as_of_date"] = request.as_of_date
             else:
                 call_args["fiscal_year"] = request.fiscal_year
+                if request.document_kind == "prospectus" and request.as_of_date:
+                    call_args["cutoff_date"] = request.as_of_date
             # Period/form hints are the announcement owner's filters in both
             # modes, so exact and latest share one place that decides them.
             if request.fiscal_period:

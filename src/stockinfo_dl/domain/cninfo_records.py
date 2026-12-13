@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -12,6 +13,7 @@ from .report_metadata import report_metadata
 from .transport_states import LoadState
 
 DETAIL_PAGE_BASE = C.DETAIL_PAGE_BASE
+_EM_TAG_RE = re.compile(r"</?em>", re.IGNORECASE)
 
 class CninfoApiError(RuntimeError):
     """Typed error carrying stable ``error_code`` + ``retryable`` for upstream
@@ -225,13 +227,14 @@ def filter_page(
     fiscal_year: int | None,
     fiscal_period: str | None = None,
     form_type: str | None = None,
+    cutoff: str | None = None,
 ) -> tuple[list[CninfoAnnouncement], LoadState, PageMeta]:
     """Filter one exact-window page.
 
-    ``fiscal_period``/``form_type`` are optional narrowing hints the caller may
-    set in exact mode as well; keeping them here (next to the latest-mode
-    filters) means the announcement owner, not a downstream adapter, decides
-    which records survive (SID-G01).
+    ``fiscal_period``/``form_type``/``cutoff`` are optional narrowing hints the
+    caller may set in exact mode as well; keeping them here (next to the
+    latest-mode filters) means the announcement owner, not a downstream
+    adapter, decides which records survive (SID-G01).
     """
     total, raw, totalpages, has_more = validated_page(payload)
     out: list[CninfoAnnouncement] = []
@@ -257,9 +260,14 @@ def filter_page(
                 continue
             if parsed.adjunct_type.strip().upper() != "PDF":
                 continue
-        elif fiscal_year is None or year != fiscal_year or kind != document_kind:
-            continue
-        if fiscal_period is not None and period != fiscal_period:
+            if fiscal_period is not None:
+                continue
+        else:
+            if fiscal_year is None or year != fiscal_year or kind != document_kind:
+                continue
+            if fiscal_period is not None and period != fiscal_period:
+                continue
+        if cutoff is not None and parsed.filing_date > cutoff:
             continue
         if form_type is not None and form != form_type:
             continue
@@ -321,13 +329,16 @@ def filter_latest_page(
                 continue
             if parsed.adjunct_type.strip().upper() != "PDF":
                 continue
-        elif kind != document_kind or year is None:
-            continue
+            if fiscal_period is not None:
+                continue
+        else:
+            if kind != document_kind or year is None:
+                continue
+            if fiscal_period is not None and period != fiscal_period:
+                continue
         if parsed.filing_date > cutoff:
             continue
         if not parsed.title.strip() or not parsed.adjunct_url.strip():
-            continue
-        if fiscal_period is not None and period != fiscal_period:
             continue
         if form_type is not None and form != form_type:
             continue
@@ -348,15 +359,25 @@ def _parse_row(record: dict) -> CninfoAnnouncement | None:
     it instead of aborting the whole page read.
     """
     try:
-        announcement_id = str(record["announcementId"])
+        raw_id = record["announcementId"]
+        raw_title = record["announcementTitle"]
+        raw_adjunct_url = record["adjunctUrl"]
+        if raw_id is None or raw_title is None or raw_adjunct_url is None:
+            return None
+        announcement_id = str(raw_id)
         announcement_time_ms = int(record["announcementTime"])
-        title = str(record["announcementTitle"])
+        title = _EM_TAG_RE.sub("", str(raw_title))
         # A scoped query is not proof that each returned row belongs to it.
         sec_code = str(record.get("secCode") or "")
         sec_name = str(record.get("secName") or "")
         org_id = str(record.get("orgId") or "")
-        adjunct_type = str(record.get("adjunctType") or "PDF")
-        adjunct_url = str(record["adjunctUrl"])
+        raw_adjunct_type = record.get("adjunctType")
+        adjunct_type = (
+            str(raw_adjunct_type).strip()
+            if raw_adjunct_type is not None
+            else ""
+        ) or "PDF"
+        adjunct_url = str(raw_adjunct_url)
     except (KeyError, ValueError, TypeError):
         return None
     # Epoch milliseconds are UTC instants; publication dates and the

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 from urllib.parse import urlencode
@@ -44,6 +44,12 @@ from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquis
 # configure its own window via ``latest_window_years``.
 LATEST_WINDOW_YEARS = 3
 _PROSPECTUS_EPOCH_START = date(1990, 1, 1)
+_CHINA_TZ = timezone(timedelta(hours=8))
+
+
+def _china_today() -> date:
+    """Current disclosure calendar date in China (UTC+08:00)."""
+    return datetime.now(_CHINA_TZ).date()
 
 # Official periodic categories differ. Quarterly discovery covers both Q1
 # and Q3; existing title/period filters select the requested report.
@@ -164,6 +170,7 @@ class CninfoAnnouncementClient:
         fiscal_period: str | None = None,
         form_type: str | None = None,
         discovery_since_date: str | None = None,
+        cutoff_date: str | None = None,
     ) -> tuple[list[CninfoAnnouncement], LoadState]:
         """Discover announcements for one bounded window (list compat entry).
 
@@ -190,6 +197,7 @@ class CninfoAnnouncementClient:
             fiscal_period=fiscal_period,
             form_type=form_type,
             discovery_since_date=discovery_since_date,
+            cutoff_date=cutoff_date,
             lenient=False,
         )
         return list(report.records), report.state
@@ -207,6 +215,7 @@ class CninfoAnnouncementClient:
         fiscal_period: str | None = None,
         form_type: str | None = None,
         discovery_since_date: str | None = None,
+        cutoff_date: str | None = None,
     ) -> DiscoveryReport:
         """Discover announcements and report honest coverage facts.
 
@@ -230,6 +239,7 @@ class CninfoAnnouncementClient:
             fiscal_period=fiscal_period,
             form_type=form_type,
             discovery_since_date=discovery_since_date,
+            cutoff_date=cutoff_date,
             lenient=True,
         )
 
@@ -246,6 +256,7 @@ class CninfoAnnouncementClient:
         fiscal_period: str | None,
         form_type: str | None,
         discovery_since_date: str | None = None,
+        cutoff_date: str | None = None,
         lenient: bool,
     ) -> DiscoveryReport:
         """One shared pagination engine for exact and latest windows.
@@ -267,6 +278,16 @@ class CninfoAnnouncementClient:
             except (TypeError, ValueError) as exc:
                 raise CninfoApiError(
                     f"discovery_since_date must be an ISO calendar date: {discovery_since_date!r}",
+                    error_code="client_error",
+                    retryable=False,
+                ) from exc
+        cutoff: date | None = None
+        if cutoff_date is not None:
+            try:
+                cutoff = date.fromisoformat(cutoff_date)
+            except (TypeError, ValueError) as exc:
+                raise CninfoApiError(
+                    f"cutoff_date must be an ISO calendar date: {cutoff_date!r}",
                     error_code="client_error",
                     retryable=False,
                 ) from exc
@@ -299,7 +320,7 @@ class CninfoAnnouncementClient:
                     )
                 window_start = since_date
             elif document_kind == "prospectus":
-                window_start = _PROSPECTUS_EPOCH_START
+                window_start = min(_PROSPECTUS_EPOCH_START, as_of)
             else:
                 window_start = date(as_of.year - self._latest_window_years, 1, 1)
             se_date = f"{window_start.isoformat()}~{as_of.isoformat()}"
@@ -316,7 +337,7 @@ class CninfoAnnouncementClient:
 
             body_year: int | None = None
         elif document_kind == "prospectus" and fiscal_year is None:
-            end_date = date.today()
+            end_date = cutoff if cutoff is not None else _china_today()
             if since_date is not None:
                 if since_date > end_date:
                     return DiscoveryReport(
@@ -337,8 +358,9 @@ class CninfoAnnouncementClient:
                     )
                 start_date = since_date
             else:
-                start_date = _PROSPECTUS_EPOCH_START
+                start_date = min(_PROSPECTUS_EPOCH_START, end_date)
             se_date = f"{start_date.isoformat()}~{end_date.isoformat()}"
+            cutoff_iso = cutoff.isoformat() if cutoff is not None else None
 
             def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
                 records, _state, meta = filter_page(
@@ -348,6 +370,7 @@ class CninfoAnnouncementClient:
                     fiscal_year=None,
                     fiscal_period=fiscal_period,
                     form_type=form_type,
+                    cutoff=cutoff_iso,
                 )
                 return records, meta
 
@@ -361,6 +384,8 @@ class CninfoAnnouncementClient:
                 )
             start_date = date(fiscal_year, 1, 1)
             end_date = date(fiscal_year + 1, 12, 31)
+            if cutoff is not None and cutoff < end_date:
+                end_date = cutoff
             if since_date is not None:
                 if since_date > end_date:
                     return DiscoveryReport(
@@ -381,7 +406,25 @@ class CninfoAnnouncementClient:
                     )
                 if since_date > start_date:
                     start_date = since_date
+            if start_date > end_date:
+                return DiscoveryReport(
+                    records=(),
+                    state=LoadState.CONFIRMED_EMPTY,
+                    complete=True,
+                    coverage_reason=None,
+                    window=None,
+                    pages_read=0,
+                    page_cap=page_cap,
+                    next_page=None,
+                    total_declared=0,
+                    covered_raw=0,
+                    skipped_records=0,
+                    duplicates_dropped=0,
+                    window_state=None,
+                    diagnostics=(),
+                )
             se_date = f"{start_date.isoformat()}~{end_date.isoformat()}"
+            cutoff_iso = cutoff.isoformat() if cutoff is not None else None
 
             def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
                 records, _state, meta = filter_page(
@@ -391,6 +434,7 @@ class CninfoAnnouncementClient:
                     fiscal_year=fiscal_year,
                     fiscal_period=fiscal_period,
                     form_type=form_type,
+                    cutoff=cutoff_iso,
                 )
                 return records, meta
 
@@ -784,7 +828,7 @@ class CninfoAnnouncementClient:
         category = _CATEGORY_PER_KIND.get(document_kind, "category_ndbg_szsh")
         if se_date is None:
             if document_kind == "prospectus" and fiscal_year is None:
-                se_date = f"{_PROSPECTUS_EPOCH_START.isoformat()}~{date.today().isoformat()}"
+                se_date = f"{_PROSPECTUS_EPOCH_START.isoformat()}~{_china_today().isoformat()}"
             else:
                 # Annual reports for FY{N} are typically published in Mar-Apr of
                 # FY{N+1}; use [fy-01-01, fy+1-12-31] window so independent clients
@@ -804,7 +848,7 @@ class CninfoAnnouncementClient:
             "stock": f"{stock_code},{org_id}",
             "seDate": se_date,
             "category": category,
-            "isHLtitle": "true",
+            "isHLtitle": "false" if document_kind == "prospectus" else "true",
         }
         if document_kind == "prospectus":
             params["searchkey"] = "招股说明书"
