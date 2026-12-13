@@ -56,6 +56,34 @@ _AMENDED_TOKENS = ("修订", "更正", "更新后", "修正版", "调整后")
 _SEMI_RE = re.compile(r"半年度报告|半年报|中期报告|中报(?!告)")
 _ANNUAL_TOKENS = ("年度报告", "年报")
 _QUARTER_TOKENS = ("季度报告", "季报")
+_PROSPECTUS_TOKEN = "招股说明书"
+# Satellite/non-prospectus notices that reference ``招股说明书`` in their title
+# (checked after removing ``招股说明书`` itself so ``说明`` inside the core term
+# never rejects an actual IPO prospectus).
+_PROSPECTUS_SATELLITE_TOKENS = (
+    "确认意见",
+    "关于刊发",
+    "提示性公告",
+    "提示公告",
+    "附录",
+    "摘要",
+    "法律意见书",
+    "保荐书",
+    "反馈意见",
+    "问询函",
+    "回复",
+    "说明",
+    "更正公告",
+    "补充公告",
+    "核查意见",
+    "承诺",
+    "声明",
+    "鉴证",
+    "审计报告",
+    "审核",
+    "意见书",
+    "备查",
+)
 
 # Normalized kind for the official CNINFO category tokens, so a caller may
 # pass either the category it queried or the kind it already normalized.
@@ -64,6 +92,7 @@ _CATEGORY_KINDS = {
     "category_bndbg_szsh": "semi_annual_report",
     "category_yjdbg_szsh": "quarterly_report",
     "category_sjdbg_szsh": "quarterly_report",
+    "category_sf_szsh": "prospectus",
 }
 
 # (start month/day, end month/day, fiscal-year offset from the filing year)
@@ -113,10 +142,11 @@ def report_metadata(
     Returns ``(document_kind, fiscal_year, form_type, fiscal_period, amended)``.
 
     ``document_kind`` is one of ``annual_report`` / ``semi_annual_report`` /
-    ``quarterly_report`` / ``other``; ``fiscal_year`` is ``None`` when the title
-    does not state one and ``category`` + ``filing_date`` cannot uniquely
-    attribute it (callers must never invent it); ``fiscal_period`` is
-    ``FY`` / ``H1`` / ``Q1`` through ``Q4`` / ``UNKNOWN``.
+    ``quarterly_report`` / ``prospectus`` / ``other``; ``fiscal_year`` is
+    ``None`` when the title does not state one and ``category`` +
+    ``filing_date`` cannot uniquely attribute it (callers must never invent it);
+    ``fiscal_period`` is ``FY`` / ``H1`` / ``Q1`` through ``Q4`` / ``IPO`` /
+    ``UNKNOWN``.
     """
     return resolve_report_metadata(
         title, category=category, filing_date=filing_date
@@ -141,6 +171,15 @@ def resolve_report_metadata(
     compact = _compact(title)
     kind, form_type, period = _classify(compact)
     amended = any(token in compact for token in _AMENDED_TOKENS)
+    if kind == "prospectus":
+        return ReportMetadata(
+            document_kind=kind,
+            fiscal_year=None,
+            form_type=form_type,
+            fiscal_period=period,
+            amended=amended,
+            year_basis="unknown",
+        )
     year_range = _YEAR_RANGE_RE.search(compact)
     if year_range is not None and year_range.group(1) != year_range.group(2):
         return ReportMetadata(
@@ -210,7 +249,16 @@ def _classify(compact: str) -> tuple[str, str, str]:
         return "quarterly_report", "quarterly_report", "UNKNOWN"
     if annual:
         return "annual_report", "annual_report", "FY"
+    if _is_prospectus(compact):
+        return "prospectus", "prospectus", "IPO"
     return "other", "other", "UNKNOWN"
+
+
+def _is_prospectus(compact: str) -> bool:
+    if _PROSPECTUS_TOKEN not in compact:
+        return False
+    remainder = compact.replace(_PROSPECTUS_TOKEN, "")
+    return not any(marker in remainder for marker in _PROSPECTUS_SATELLITE_TOKENS)
 
 
 def _attribute_year(

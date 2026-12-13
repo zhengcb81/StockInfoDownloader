@@ -40,8 +40,8 @@ def decode_candidate(value: dict[str, Any]) -> DisclosureCandidate:
         document_kind=value["document_kind"],
         form_type=value["form_type"],
         filing_date=value["filing_date"],
-        fiscal_year=value["fiscal_year"],
-        fiscal_period=value["fiscal_period"],
+        fiscal_year=value.get("fiscal_year"),
+        fiscal_period=value.get("fiscal_period"),
         language=value["language"],
         amended=value["amended"],
         transport_url=value.get("transport_url", ""),
@@ -71,12 +71,18 @@ def decode_discovery(
         raise ValueError("security_id is required for CN discovery")
     mode = value.get("mode")
     mode = "exact" if mode is None else mode
+    normalized_mode = mode.strip().lower() if isinstance(mode, str) else mode
+    raw_kind = value.get("document_kind")
+    normalized_kind = raw_kind.strip().lower() if isinstance(raw_kind, str) else ""
     fiscal_year = value.get("fiscal_year")
-    if mode == "exact" and (
-        isinstance(fiscal_year, bool) or not isinstance(fiscal_year, int)
-    ):
-        # Historical message kept for legacy exact callers.
-        raise ValueError("fiscal_year is required for CN discovery")
+    if normalized_mode == "exact":
+        if fiscal_year is None:
+            if normalized_kind != "prospectus":
+                # Historical message kept for legacy exact callers.
+                raise ValueError("fiscal_year is required for CN discovery")
+        elif isinstance(fiscal_year, bool) or not isinstance(fiscal_year, int):
+            # Historical message kept for legacy exact callers.
+            raise ValueError("fiscal_year is required for CN discovery")
     raw_as_of = value.get("as_of_date")
     as_of_date = None if raw_as_of is None else normalize_iso_date(raw_as_of)
     raw_since = value.get("discovery_since_date")
@@ -100,4 +106,5 @@ def decode_discovery(
         fiscal_period=value.get("fiscal_period"),
         form_type=value.get("form_type"),
         discovery_since_date=discovery_since_date,
+        provider_document_id=value.get("provider_document_id"),
     )

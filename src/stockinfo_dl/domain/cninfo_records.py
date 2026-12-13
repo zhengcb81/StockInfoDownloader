@@ -222,7 +222,7 @@ def filter_page(
     *,
     stock_code: str,
     document_kind: str,
-    fiscal_year: int,
+    fiscal_year: int | None,
     fiscal_period: str | None = None,
     form_type: str | None = None,
 ) -> tuple[list[CninfoAnnouncement], LoadState, PageMeta]:
@@ -250,7 +250,14 @@ def filter_page(
             category=document_kind,
             filing_date=parsed.filing_date,
         )
-        if year != fiscal_year or kind != document_kind:
+        if document_kind == "prospectus":
+            if kind != "prospectus":
+                continue
+            if not parsed.title.strip() or not parsed.adjunct_url.strip():
+                continue
+            if parsed.adjunct_type.strip().upper() != "PDF":
+                continue
+        elif fiscal_year is None or year != fiscal_year or kind != document_kind:
             continue
         if fiscal_period is not None and period != fiscal_period:
             continue
@@ -309,7 +316,12 @@ def filter_latest_page(
             category=document_kind,
             filing_date=parsed.filing_date,
         )
-        if kind != document_kind or year is None:
+        if document_kind == "prospectus":
+            if kind != "prospectus":
+                continue
+            if parsed.adjunct_type.strip().upper() != "PDF":
+                continue
+        elif kind != document_kind or year is None:
             continue
         if parsed.filing_date > cutoff:
             continue

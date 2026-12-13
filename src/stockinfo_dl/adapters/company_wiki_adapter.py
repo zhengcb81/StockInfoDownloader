@@ -256,7 +256,13 @@ class StockInfoCompanyWikiAdapter:
             # document kind, fiscal year/date cutoff and record completeness.
             # Re-deciding those here was the duplicate metadata filter removed
             # by SID-G01; the adapter only projects the metadata it needs and
-            # applies the two keyword choices it owns (SID-G02/SID-G05).
+            # applies the keyword and pinned-accession filters it owns
+            # (SID-G02/SID-G05).
+            if (
+                request.provider_document_id is not None
+                and record.announcement_id != request.provider_document_id
+            ):
+                continue
             title = record.title
             if matches_excluded(title, effective_excluded):
                 continue
@@ -269,7 +275,13 @@ class StockInfoCompanyWikiAdapter:
                 category=request.document_kind,
                 filing_date=record.filing_date,
             )
-            if year is None:
+            candidate_year: int | None = year
+            candidate_period: str | None = fiscal_period
+            if request.document_kind == "prospectus" and kind == "prospectus":
+                candidate_year = None
+                candidate_period = None
+                form_type = "prospectus"
+            elif candidate_year is None:
                 # Never invent a fiscal year the announcement does not state
                 # and the announcement owner could not attribute; a candidate
                 # without a year cannot be placed.
@@ -287,8 +299,8 @@ class StockInfoCompanyWikiAdapter:
                 document_kind=kind,
                 form_type=form_type,
                 filing_date=record.filing_date,
-                fiscal_year=year,
-                fiscal_period=fiscal_period,
+                fiscal_year=candidate_year,
+                fiscal_period=candidate_period,
                 language="zh-CN",
                 amended=amended,
                 transport_url=record.transport_url,  # opaque to company-wiki

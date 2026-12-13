@@ -14,6 +14,9 @@ SCHEMA_VERSION = "1.0"
 MODE_EXACT = "exact"
 MODE_LATEST_AS_OF = "latest_as_of"
 _SUPPORTED_MODES = (MODE_EXACT, MODE_LATEST_AS_OF)
+_PERIODIC_DOCUMENT_KINDS = frozenset(
+    {"annual_report", "semi_annual_report", "quarterly_report"}
+)
 _COMPACT_DATE_RE = re.compile(r"\d{8}")
 
 
@@ -93,11 +96,17 @@ class AdapterDiscoveryRequest:
     fiscal_period: str | None = None
     form_type: str | None = None
     discovery_since_date: str | None = None
+    provider_document_id: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("stock_code", "stock_name", "document_kind", "suffix"):
             object.__setattr__(self, name, _required_text(getattr(self, name), name))
         object.__setattr__(self, "org_id", _optional_text(self.org_id, "org_id"))
+        object.__setattr__(
+            self,
+            "provider_document_id",
+            _optional_text(self.provider_document_id, "provider_document_id"),
+        )
         object.__setattr__(self, "document_kind", self.document_kind.lower())
 
         mode = "exact" if self.mode is None else self.mode
@@ -134,7 +143,7 @@ class AdapterDiscoveryRequest:
             # (SID-G08).
 
         if self.fiscal_year is None:
-            if mode == MODE_EXACT:
+            if mode == MODE_EXACT and self.document_kind != "prospectus":
                 raise ValueError("fiscal_year is required when mode is exact")
         else:
             if isinstance(self.fiscal_year, bool) or not isinstance(
@@ -185,8 +194,8 @@ class DisclosureCandidate:
     document_kind: str
     form_type: str
     filing_date: str
-    fiscal_year: int
-    fiscal_period: str
+    fiscal_year: int | None
+    fiscal_period: str | None
     language: str
     amended: bool
     # CW-2.27F / Phase 5: transport_url is the official PDF download URL on
@@ -197,6 +206,20 @@ class DisclosureCandidate:
     # wiki never mislabels transport URL as the source of truth.
     transport_url: str = ""
     security_id: str | None = None
+
+    def __post_init__(self) -> None:
+        kind = self.document_kind.lower() if isinstance(self.document_kind, str) else ""
+        if kind in _PERIODIC_DOCUMENT_KINDS:
+            if isinstance(self.fiscal_year, bool) or not isinstance(self.fiscal_year, int):
+                raise ValueError(
+                    f"fiscal_year must be an integer for {self.document_kind!r}"
+                )
+        elif self.fiscal_year is not None and (
+            isinstance(self.fiscal_year, bool) or not isinstance(self.fiscal_year, int)
+        ):
+            raise TypeError("fiscal_year must be an integer or None")
+        if self.fiscal_period is not None and not isinstance(self.fiscal_period, str):
+            raise TypeError("fiscal_period must be text or None")
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)

@@ -43,6 +43,7 @@ from ..ports.acquisition_budget import AcquisitionBudgetExceeded, ProviderAcquis
 # suspended/historical lookups are not rejected out of hand; every client can
 # configure its own window via ``latest_window_years``.
 LATEST_WINDOW_YEARS = 3
+_PROSPECTUS_EPOCH_START = date(1990, 1, 1)
 
 # Official periodic categories differ. Quarterly discovery covers both Q1
 # and Q3; existing title/period filters select the requested report.
@@ -50,6 +51,7 @@ _CATEGORY_PER_KIND = {
     "annual_report": "category_ndbg_szsh",
     "semi_annual_report": "category_bndbg_szsh",
     "quarterly_report": "category_yjdbg_szsh;category_sjdbg_szsh",
+    "prospectus": "category_sf_szsh",
 }
 
 # Beijing Stock Exchange code prefixes.  A BJ listing is queried under the
@@ -296,6 +298,8 @@ class CninfoAnnouncementClient:
                         retryable=False,
                     )
                 window_start = since_date
+            elif document_kind == "prospectus":
+                window_start = _PROSPECTUS_EPOCH_START
             else:
                 window_start = date(as_of.year - self._latest_window_years, 1, 1)
             se_date = f"{window_start.isoformat()}~{as_of.isoformat()}"
@@ -311,6 +315,43 @@ class CninfoAnnouncementClient:
                 )
 
             body_year: int | None = None
+        elif document_kind == "prospectus" and fiscal_year is None:
+            end_date = date.today()
+            if since_date is not None:
+                if since_date > end_date:
+                    return DiscoveryReport(
+                        records=(),
+                        state=LoadState.CONFIRMED_EMPTY,
+                        complete=True,
+                        coverage_reason=None,
+                        window=None,
+                        pages_read=0,
+                        page_cap=page_cap,
+                        next_page=None,
+                        total_declared=0,
+                        covered_raw=0,
+                        skipped_records=0,
+                        duplicates_dropped=0,
+                        window_state=None,
+                        diagnostics=(),
+                    )
+                start_date = since_date
+            else:
+                start_date = _PROSPECTUS_EPOCH_START
+            se_date = f"{start_date.isoformat()}~{end_date.isoformat()}"
+
+            def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
+                records, _state, meta = filter_page(
+                    raw_json,
+                    stock_code=stock_code,
+                    document_kind=document_kind,
+                    fiscal_year=None,
+                    fiscal_period=fiscal_period,
+                    form_type=form_type,
+                )
+                return records, meta
+
+            body_year = None
         else:
             if isinstance(fiscal_year, bool) or not isinstance(fiscal_year, int):
                 raise CninfoApiError(
@@ -742,16 +783,19 @@ class CninfoAnnouncementClient:
         column = market_column(sc)
         category = _CATEGORY_PER_KIND.get(document_kind, "category_ndbg_szsh")
         if se_date is None:
-            # Annual reports for FY{N} are typically published in Mar-Apr of
-            # FY{N+1}; use [fy-01-01, fy+1-12-31] window so independent clients
-            # capture them. latest callers pass an explicit as-of window instead.
-            if isinstance(fiscal_year, bool) or not isinstance(fiscal_year, int):
-                raise CninfoApiError(
-                    "exact discovery requires an integer fiscal_year",
-                    error_code="client_error",
-                    retryable=False,
-                )
-            se_date = f"{fiscal_year}-01-01~{fiscal_year + 1}-12-31"
+            if document_kind == "prospectus" and fiscal_year is None:
+                se_date = f"{_PROSPECTUS_EPOCH_START.isoformat()}~{date.today().isoformat()}"
+            else:
+                # Annual reports for FY{N} are typically published in Mar-Apr of
+                # FY{N+1}; use [fy-01-01, fy+1-12-31] window so independent clients
+                # capture them. latest callers pass an explicit as-of window instead.
+                if isinstance(fiscal_year, bool) or not isinstance(fiscal_year, int):
+                    raise CninfoApiError(
+                        "exact discovery requires an integer fiscal_year",
+                        error_code="client_error",
+                        retryable=False,
+                    )
+                se_date = f"{fiscal_year}-01-01~{fiscal_year + 1}-12-31"
         params = {
             "pageNum": str(page_num),
             "pageSize": str(page_size),
@@ -762,6 +806,8 @@ class CninfoAnnouncementClient:
             "category": category,
             "isHLtitle": "true",
         }
+        if document_kind == "prospectus":
+            params["searchkey"] = "招股说明书"
         return urlencode(params).encode("utf-8")
 
     def fetch_pdf(
