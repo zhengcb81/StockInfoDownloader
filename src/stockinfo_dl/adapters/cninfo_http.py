@@ -40,6 +40,12 @@ def _looks_like_html(content_type: str, body: bytes) -> bool:
     return body.lstrip()[:1] == b"<"
 
 
+def _close_http_error(exc: urllib.error.HTTPError) -> None:
+    close = getattr(exc, "close", None)
+    if callable(close):
+        close()
+
+
 @dataclass(frozen=True)
 class FetchedPdf:
     """One delivered PDF with the integrity facts measured while streaming it.
@@ -73,12 +79,16 @@ class CninfoHttpTransport:
         user_agent: str = C.USER_AGENTS[0],
         timeout_seconds: float = 20.0,
         announcement_endpoint: str | None = None,
-        retry_delays: tuple[float, ...] = _DEFAULT_RETRY_DELAYS,
+        retry_delays: tuple[float, ...] | None = None,
     ) -> None:
         self._announcement_endpoint = announcement_endpoint or ANNOUNCEMENT_API_ENDPOINT
         self._user_agent = user_agent
         self._timeout = float(timeout_seconds)
-        self._retry_delays = tuple(float(delay) for delay in retry_delays)
+        self._retry_delays = (
+            _DEFAULT_RETRY_DELAYS
+            if retry_delays is None
+            else tuple(float(delay) for delay in retry_delays)
+        )
 
     def _wait_for_retry(
         self,
@@ -137,6 +147,7 @@ class CninfoHttpTransport:
         for attempt in range(total_attempts):
             part_path: Path | None = None
             retry_error: CninfoApiError | None = None
+            retry_cause: BaseException | None = None
             try:
                 try:
                     if budget is not None:
@@ -164,6 +175,7 @@ class CninfoHttpTransport:
                             os.fsync(stream.fileno())
                 except urllib.error.HTTPError as exc:
                     checkpoint("pdf-transport", "headers_received", sent="sent", http_status=exc.code)
+                    _close_http_error(exc)
                     error = CninfoApiError(
                         f"transport HTTP {exc.code}: {exc.reason}",
                         error_code="upstream_unavailable",
@@ -172,6 +184,7 @@ class CninfoHttpTransport:
                     )
                     if _is_transient_http_status(exc.code):
                         retry_error = error
+                        retry_cause = exc
                     else:
                         raise error from exc
                 except urllib.error.URLError as exc:
@@ -180,12 +193,14 @@ class CninfoHttpTransport:
                         error_code="upstream_unavailable",
                         retryable=True,
                     )
+                    retry_cause = exc
                 except TimeoutError as exc:
                     retry_error = CninfoApiError(
                         f"transport timeout: {exc}",
                         error_code="upstream_timeout",
                         retryable=True,
                     )
+                    retry_cause = exc
                 else:
                     if status < 200 or status >= 300:
                         error = CninfoApiError(
@@ -240,6 +255,8 @@ class CninfoHttpTransport:
                 self._retry_delays[attempt], budget
             ):
                 continue
+            if retry_cause is not None:
+                raise retry_error from retry_cause
             raise retry_error
         raise CninfoApiError(  # pragma: no cover - defensive
             "transport failed", error_code="upstream_unavailable", retryable=True
@@ -275,6 +292,7 @@ class CninfoHttpTransport:
         total_attempts = len(self._retry_delays) + 1
         for attempt in range(total_attempts):
             retry_error: CninfoApiError | None = None
+            retry_cause: BaseException | None = None
             try:
                 if budget is not None:
                     budget.ensure_open()
@@ -299,6 +317,7 @@ class CninfoHttpTransport:
                     )
             except urllib.error.HTTPError as exc:
                 checkpoint("public-json", "headers_received", sent="sent", http_status=exc.code)
+                _close_http_error(exc)
                 error = CninfoApiError(
                     f"public JSON HTTP {exc.code}: {exc.reason}",
                     error_code="upstream_unavailable",
@@ -307,6 +326,7 @@ class CninfoHttpTransport:
                 )
                 if _is_transient_http_status(exc.code):
                     retry_error = error
+                    retry_cause = exc
                 else:
                     raise error from exc
             except urllib.error.URLError as exc:
@@ -315,12 +335,14 @@ class CninfoHttpTransport:
                     error_code="upstream_unavailable",
                     retryable=True,
                 )
+                retry_cause = exc
             except TimeoutError as exc:
                 retry_error = CninfoApiError(
                     f"public JSON timeout: {exc}",
                     error_code="upstream_timeout",
                     retryable=True,
                 )
+                retry_cause = exc
             else:
                 if status != 200:
                     error = CninfoApiError(
@@ -351,6 +373,7 @@ class CninfoHttpTransport:
                                 retryable=False,
                                 http_status=status,
                             )
+                            retry_cause = exc
                         else:
                             raise CninfoApiError(
                                 "public JSON endpoint returned an invalid JSON response",
@@ -373,6 +396,8 @@ class CninfoHttpTransport:
                 self._retry_delays[attempt], budget
             ):
                 continue
+            if retry_cause is not None:
+                raise retry_error from retry_cause
             raise retry_error
         raise CninfoApiError(  # pragma: no cover - defensive
             "public JSON failed", error_code="upstream_unavailable", retryable=True
@@ -400,6 +425,7 @@ class CninfoHttpTransport:
         total_attempts = len(self._retry_delays) + 1
         for attempt in range(total_attempts):
             retry_error: CninfoApiError | None = None
+            retry_cause: BaseException | None = None
             try:
                 if budget is not None:
                     budget.ensure_open()
@@ -425,6 +451,7 @@ class CninfoHttpTransport:
                     )
             except urllib.error.HTTPError as exc:
                 checkpoint("api-transport", "headers_received", sent="sent", http_status=exc.code)
+                _close_http_error(exc)
                 if exc.code == 429:
                     retry_error = CninfoApiError(
                         f"API rate limited (429): {exc.reason}",
@@ -432,6 +459,7 @@ class CninfoHttpTransport:
                         retryable=True,
                         http_status=429,
                     )
+                    retry_cause = exc
                 elif 500 <= exc.code < 600:
                     retry_error = CninfoApiError(
                         f"API upstream error (HTTP {exc.code}): {exc.reason}",
@@ -439,6 +467,7 @@ class CninfoHttpTransport:
                         retryable=True,
                         http_status=exc.code,
                     )
+                    retry_cause = exc
                 elif 400 <= exc.code < 500:
                     raise CninfoApiError(
                         f"API client error (HTTP {exc.code}): {exc.reason}",
@@ -475,12 +504,14 @@ class CninfoHttpTransport:
                         error_code="upstream_unavailable",
                         retryable=True,
                     )
+                retry_cause = exc
             except TimeoutError as exc:
                 retry_error = CninfoApiError(
                     f"API timeout: {exc}",
                     error_code="upstream_timeout",
                     retryable=True,
                 )
+                retry_cause = exc
             else:
                 if status != 200:
                     error = CninfoApiError(
@@ -505,6 +536,7 @@ class CninfoHttpTransport:
                         )
                         if _looks_like_html(content_type, body):
                             retry_error = error
+                            retry_cause = exc
                         else:
                             raise error from exc
                     else:
@@ -521,6 +553,8 @@ class CninfoHttpTransport:
                 self._retry_delays[attempt], budget
             ):
                 continue
+            if retry_cause is not None:
+                raise retry_error from retry_cause
             raise retry_error
         raise CninfoApiError(  # pragma: no cover - defensive
             "API transport failed", error_code="upstream_unavailable", retryable=True

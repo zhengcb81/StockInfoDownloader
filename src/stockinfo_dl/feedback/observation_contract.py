@@ -132,6 +132,8 @@ DETAILS_ALLOWED_KEYS = (
     "attempt",
     "input_ref",
     "http_status",
+    "coverage_partial",
+    "coverage_reason",
 )
 
 
@@ -168,7 +170,7 @@ def filter_details(details: Mapping[str, Any]) -> dict[str, Any]:
             safe.pop(name, None)
     # Free-token fields stay token-only too: a raw exception message, path or
     # command can never travel under error_code/cause_chain/cause_types.
-    for name in ("error_code", "action", "mode", "source_result", "input_ref"):
+    for name in ("error_code", "action", "mode", "source_result", "input_ref", "coverage_reason"):
         value = safe.get(name)
         if not (isinstance(value, str) and is_safe_ref(value)):
             safe.pop(name, None)
@@ -181,7 +183,7 @@ def filter_details(details: Mapping[str, Any]) -> dict[str, Any]:
                 safe[name] = tokens
             else:
                 safe.pop(name, None)
-    for name in ("retried", "reused", "retryable"):
+    for name in ("retried", "reused", "retryable", "coverage_partial"):
         value = safe.get(name)
         if not isinstance(value, bool):
             safe.pop(name, None)

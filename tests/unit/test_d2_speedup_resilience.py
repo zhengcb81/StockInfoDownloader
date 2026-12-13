@@ -18,12 +18,16 @@ from src.stockinfo_dl.adapters.cninfo_identity import (
     LocalOrgIdCache,
     OrgIdIdentityResolver,
     RuntimeOrgIdCache,
+    default_runtime_cache_path,
 )
 from src.stockinfo_dl.adapters.company_wiki_adapter import StockInfoCompanyWikiAdapter
 from src.stockinfo_dl.cli import company_wiki_adapter_cli as adapter_cli
 from src.stockinfo_dl.cli.adapter_input import decode_discovery
 from src.stockinfo_dl.domain import constants as C
 from src.stockinfo_dl.domain.disclosure_contract import ADAPTER_VERSION
+from src.stockinfo_dl.domain.transport_states import LoadState
+from src.stockinfo_dl.feedback.journal import read_receipts
+from src.stockinfo_dl.observability import logger as logger_mod
 from src.stockinfo_dl.observability.logger import setup_logger
 from src.stockinfo_dl.observability.runtime_steps import implementation_version
 from src.stockinfo_dl.ports.acquisition_budget import ProviderAcquisitionBudget
@@ -486,3 +490,270 @@ def test_empty_window_probe_skipped_by_default_and_enabled_by_env(monkeypatch):
     )
     assert opt_in_report.window_state == "no_announcements"
     assert len(transport.requests) == 3  # 1 prior + 1 main + 1 opt-in probe
+
+
+# ---------------------------------------------------------------------------
+# Audit R1 regression tests (P1-1, P1-2, P1-3, P2-1, P2-2)
+# ---------------------------------------------------------------------------
+
+
+def test_file_logger_recovers_preexisting_rotating_archive_on_startup(tmp_path: Path):
+    target = tmp_path / "recover.log"
+    target.write_text("active-before\n", encoding="utf-8")
+    (tmp_path / "recover.log.rotating.1").write_text("pending-archive\n", encoding="utf-8")
+    assert not (tmp_path / "recover.log.rotating.pending").exists()
+
+    logger = setup_logger(
+        name="sid-d2-recover-startup",
+        console=False,
+        log_file=str(target),
+        max_bytes=1024 * 1024,
+        backup_count=3,
+    )
+    try:
+        logger.warning("new-record-after-startup")
+    finally:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
+
+    assert not list(tmp_path.glob("recover.log.rotating.*"))
+    assert (tmp_path / "recover.log.1").read_text(encoding="utf-8") == "pending-archive\n"
+    active = target.read_text(encoding="utf-8")
+    assert "active-before" in active
+    assert "new-record-after-startup" in active
+
+
+def test_file_logger_preserves_record_when_stale_marker_unlink_hits_windows_permission_error(
+    monkeypatch, tmp_path: Path
+):
+    target = tmp_path / "stale.log"
+    marker = tmp_path / "stale.log.rotating.pending"
+    target.write_text("prior\n", encoding="utf-8")
+    marker.write_bytes(b"")
+
+    logger = setup_logger(
+        name="sid-d2-stale-marker",
+        console=False,
+        log_file=str(target),
+        max_bytes=1024 * 1024,
+        backup_count=3,
+    )
+    real_unlink = Path.unlink
+
+    def held_marker_unlink(self, *args, **kwargs):
+        if self == marker:
+            err = PermissionError(13, "sharing violation", str(self))
+            err.winerror = 32  # type: ignore[attr-defined]
+            raise err
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(logger_mod.os, "name", "nt")
+    monkeypatch.setattr(Path, "unlink", held_marker_unlink)
+    try:
+        logger.warning("must-not-be-dropped")
+        file_handlers = [h for h in logger.handlers if isinstance(h, logger_mod._FileHandler)]
+        assert file_handlers and file_handlers[0].reported_error is False
+    finally:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
+
+    assert "must-not-be-dropped" in target.read_text(encoding="utf-8")
+
+
+def test_default_runtime_cache_path_uses_user_scoped_roots(monkeypatch, tmp_path: Path):
+    for var in (
+        ENV_ORGID_CACHE_FILE,
+        "RESEARCH_FEEDBACK_STATE_ROOT",
+        "LOCALAPPDATA",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    # Windows LOCALAPPDATA isolation
+    local_app = tmp_path / "local-app"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    monkeypatch.setattr("src.stockinfo_dl.adapters.cninfo_identity.sys.platform", "win32")
+    assert default_runtime_cache_path() == local_app / "stockinfo-dl-simple" / "orgid_runtime_cache.json"
+
+    # POSIX XDG_STATE_HOME isolation (ignores LOCALAPPDATA on POSIX)
+    xdg_state = tmp_path / "xdg-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg_state))
+    monkeypatch.setattr("src.stockinfo_dl.adapters.cninfo_identity.sys.platform", "linux")
+    assert default_runtime_cache_path() == xdg_state / "stockinfo-dl-simple" / "orgid_runtime_cache.json"
+
+    # Fallback under tempdir must be per-user scoped, never shared "stockinfo-dl-simple"
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    fallback = default_runtime_cache_path()
+    assert fallback.parent.name.startswith("stockinfo-dl-simple-")
+    assert fallback.parent.name != "stockinfo-dl-simple"
+
+
+def test_orgid_cache_rejects_malformed_org_ids_on_read_and_write(tmp_path: Path):
+    cache_file = tmp_path / "orgid_cache.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "600001": {"orgId": "gshk0000001"},
+                "600002": {"orgId": "gshk0000002,evil"},
+                "600003": {"orgId": "gshk 0000003"},
+                "600004": {"orgId": "gshk0000004\n"},
+                "600005": {"orgId": "gshk\x000000005"},
+                "600006": {"orgId": "中文id"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    local_cache = LocalOrgIdCache(mapping_file=cache_file)
+    assert local_cache.get_org_id("600001") == "gshk0000001"
+    for bad_code in ("600002", "600003", "600004", "600005", "600006"):
+        assert local_cache.get_org_id(bad_code) is None
+
+    runtime_file = tmp_path / "runtime_cache.json"
+    runtime_cache = RuntimeOrgIdCache(cache_file=runtime_file)
+    for bad_org in ("", "   ", "gshk 123", "gshk123,evil", "gshk123\n", "gshk\r\n", "中文"):
+        assert runtime_cache.put_org_id("600519", bad_org) is False
+    assert not runtime_file.exists()
+    assert runtime_cache.put_org_id("600519", "gshk_000-519") is True
+    assert RuntimeOrgIdCache(cache_file=runtime_file).get_org_id("600519") == "gshk_000-519"
+
+
+def test_partial_coverage_budget_exhausted_emits_feedback_when_not_opted_in(
+    monkeypatch, tmp_path: Path
+):
+    state = tmp_path / "state"
+    monkeypatch.setenv("RESEARCH_FEEDBACK_STATE_ROOT", str(state))
+    for var in (
+        "RESEARCH_FEEDBACK_OUT",
+        "RESEARCH_FEEDBACK_DIR",
+        "RESEARCH_FEEDBACK_RUN_ID",
+        "RESEARCH_FEEDBACK_ATTEMPT_ID",
+        "SID_ENABLE_FEEDBACK",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(
+        "src.stockinfo_dl.cli.company_wiki_adapter_cli.load_config",
+        lambda *_a, **_k: {
+            "save_dir": str(tmp_path / "downloads"),
+            "download": {"max_pages": 5, "discovery_max_pages": None, "download_delay": 0.0},
+            "logging": {"level": "INFO", "log_to_file": False},
+        },
+    )
+    page1 = {
+        "totalRecordNum": 60,
+        "totalpages": 2,
+        "hasMore": True,
+        "announcements": [
+            replay_row("960001001", sec_code="600000", org_id="gshk0001211"),
+        ],
+    }
+    page2 = {
+        "totalRecordNum": 60,
+        "totalpages": 2,
+        "hasMore": False,
+        "announcements": [
+            replay_row("960001002", sec_code="600000", org_id="gshk0001211"),
+        ],
+    }
+    page1_bytes = len(json.dumps(page1, ensure_ascii=False).encode("utf-8"))
+    transport = ReplayTransport(pages={"1": page1, "2": page2})
+    monkeypatch.setattr("urllib.request.urlopen", transport)
+
+    stdout, stderr = io.StringIO(), io.StringIO()
+    payload = {
+        "entity": "示例公司",
+        "security_id": "600000",
+        "document_kind": "annual_report",
+        "fiscal_year": 2024,
+        "org_id": "gshk0001211",
+        "acquisition_budget": {
+            "schema_version": "1.0",
+            "max_response_bytes": page1_bytes,
+            "timeout_seconds": 15.0,
+            "max_cost_usd": "0",
+        },
+    }
+    monkeypatch.setattr(adapter_cli.sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(adapter_cli.sys, "stdout", stdout)
+    monkeypatch.setattr(adapter_cli.sys, "stderr", stderr)
+    code = adapter_cli.main(["discover"])
+
+    assert code == 0, stderr.getvalue()
+    response = json.loads(stdout.getvalue())
+    assert response["coverage"]["coverage_partial"] is True
+    assert response["coverage"]["coverage_reason"] == "budget_exhausted"
+
+    # Even with opted_in=False and zero identity deviations, partial coverage
+    # must materialize run checkpoints and emit the budget_exceeded observation.
+    obs_rows = [
+        json.loads(line)
+        for path in sorted((state / "observations").glob("feedback-*.jsonl"))
+        if not path.name.endswith(".details.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(
+        row["check_id"] == "acquisition-budget" and row["actual"] == "budget_exceeded"
+        for row in obs_rows
+    ), obs_rows
+
+    receipts = read_receipts(state)
+    assert len(receipts) == 1
+    observed_steps = [
+        step for step in receipts[0].get("checkpoints", [])
+        if step.get("stage") == "discover" and step.get("executed_state") == "observed"
+    ]
+    assert len(observed_steps) == 1
+    assert observed_steps[0]["coverage_partial"] is True
+    assert observed_steps[0]["coverage_reason"] == "budget_exhausted"
+
+
+def test_exact_mode_since_date_after_window_end_returns_empty_without_http(monkeypatch):
+    def forbid_http(*_args, **_kwargs):
+        raise AssertionError("HTTP must not be called when exact window is empty")
+
+    monkeypatch.setattr("urllib.request.urlopen", forbid_http)
+    report = CninfoAnnouncementClient().discover_announcements_report(
+        stock_code="600000",
+        org_id="gshk0001211",
+        document_kind="annual_report",
+        fiscal_year=2023,
+        discovery_since_date="2025-06-01",
+    )
+
+    assert report.complete is True
+    assert report.records == ()
+    assert report.state == LoadState.CONFIRMED_EMPTY
+    assert report.pages_read == 0
+
+
+def test_cninfo_http_retry_preserves_cause_and_closes_http_error(monkeypatch):
+    closed_count = 0
+
+    class _TrackedHttpError(urllib.error.HTTPError):
+        def close(self) -> None:
+            nonlocal closed_count
+            closed_count += 1
+            super().close()
+
+    def always_503(request, timeout=None):
+        raise _TrackedHttpError(
+            url=request.full_url,
+            code=503,
+            msg="Service Unavailable",
+            hdrs=None,
+            fp=None,
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", always_503)
+    transport = CninfoHttpTransport(retry_delays=(0.0, 0.0))
+
+    with pytest.raises(CninfoApiError) as exc_info:
+        transport.post_json(b"pageNum=1")
+
+    assert exc_info.value.http_status == 503
+    assert isinstance(exc_info.value.__cause__, urllib.error.HTTPError)
+    assert closed_count == 3

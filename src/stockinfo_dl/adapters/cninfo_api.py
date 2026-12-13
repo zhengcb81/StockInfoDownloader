@@ -133,13 +133,10 @@ class CninfoAnnouncementClient:
             )
         self._latest_window_years = latest_window_years
         self._probe_empty_window = probe_empty_window
-        transport_kwargs: dict[str, object] = {}
-        if retry_delays is not None:
-            transport_kwargs["retry_delays"] = retry_delays
         self._transport = CninfoHttpTransport(
             user_agent=user_agent, timeout_seconds=timeout_seconds,
             announcement_endpoint=announcement_endpoint or ANNOUNCEMENT_API_ENDPOINT,
-            **transport_kwargs,  # type: ignore[arg-type]
+            retry_delays=retry_delays,
         )
         # ``code -> (orgId, current code)`` built from the official directory.
         # One fetch per client; only Beijing lookups ever populate it.
@@ -271,6 +268,17 @@ class CninfoAnnouncementClient:
                     error_code="client_error",
                     retryable=False,
                 ) from exc
+        if max_pages is None:
+            page_cap: int | None = None
+        else:
+            if isinstance(max_pages, bool) or not isinstance(max_pages, int):
+                raise CninfoApiError(
+                    "max_pages must be None or a positive integer",
+                    error_code="client_error",
+                    retryable=False,
+                )
+            page_cap = max(max_pages, 1)
+
         if as_of_date is not None:
             try:
                 as_of = date.fromisoformat(as_of_date)
@@ -313,7 +321,25 @@ class CninfoAnnouncementClient:
             start_date = date(fiscal_year, 1, 1)
             end_date = date(fiscal_year + 1, 12, 31)
             if since_date is not None:
-                start_date = min(max(start_date, since_date), end_date)
+                if since_date > end_date:
+                    return DiscoveryReport(
+                        records=(),
+                        state=LoadState.CONFIRMED_EMPTY,
+                        complete=True,
+                        coverage_reason=None,
+                        window=None,
+                        pages_read=0,
+                        page_cap=page_cap,
+                        next_page=None,
+                        total_declared=0,
+                        covered_raw=0,
+                        skipped_records=0,
+                        duplicates_dropped=0,
+                        window_state=None,
+                        diagnostics=(),
+                    )
+                if since_date > start_date:
+                    start_date = since_date
             se_date = f"{start_date.isoformat()}~{end_date.isoformat()}"
 
             def parse_page(raw_json: dict) -> tuple[list[CninfoAnnouncement], PageMeta]:
@@ -328,17 +354,6 @@ class CninfoAnnouncementClient:
                 return records, meta
 
             body_year = fiscal_year
-
-        if max_pages is None:
-            page_cap: int | None = None
-        else:
-            if isinstance(max_pages, bool) or not isinstance(max_pages, int):
-                raise CninfoApiError(
-                    "max_pages must be None or a positive integer",
-                    error_code="client_error",
-                    retryable=False,
-                )
-            page_cap = max(max_pages, 1)
 
         records_by_id: dict[str, CninfoAnnouncement] = {}
         order: list[str] = []

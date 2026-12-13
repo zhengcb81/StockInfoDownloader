@@ -295,12 +295,21 @@ def _main(
                             if budget is None
                             else adapter.discover(request, acquisition_budget=budget)
                         )
-                _record_step(step_id, {
-                    "stage": stage, "executed_state": "observed", "candidate_count": len(candidates),
+                observed_details: dict[str, Any] = {
+                    "stage": stage,
+                    "executed_state": "observed",
+                    "candidate_count": len(candidates),
                     "budget_usage": budget.usage() if budget is not None else None,
-                })
+                }
+                if coverage_report is not None:
+                    observed_details["coverage_partial"] = coverage_report.coverage_partial
+                    if coverage_report.coverage_reason is not None:
+                        observed_details["coverage_reason"] = coverage_report.coverage_reason
+                _record_step(step_id, observed_details)
                 if coverage_report is not None and coverage_report.coverage_partial:
                     _materialize_run()
+                    if feedback is None:
+                        _begin_feedback(value)
                 published = [item.to_dict() for item in candidates]
                 security_id = request.stock_code
                 deviations = [

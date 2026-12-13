@@ -23,11 +23,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import sys
 from tempfile import gettempdir
 from typing import TYPE_CHECKING, Any
 
 from ..domain import constants as C
-from ..domain.atomic_io import atomic_text, exclusive_file
+from ..domain.atomic_io import atomic_text, exclusive_file, native_path
 from ..observability.logger import log
 from ..domain.string_utils import standardize_stock_code
 
@@ -38,6 +40,25 @@ if TYPE_CHECKING:
 ENV_ORGID_CACHE_FILE = "SID_ORGID_CACHE_FILE"
 _ENV_STATE_ROOT = "RESEARCH_FEEDBACK_STATE_ROOT"
 _RUNTIME_CACHE_FILENAME = "orgid_runtime_cache.json"
+_ORG_ID_PATTERN = re.compile(r"\A[A-Za-z0-9_-]{1,128}\Z")
+
+
+def _valid_org_id(value: Any) -> str | None:
+    """Return ``value`` only when it is a well-formed ASCII CNINFO orgId."""
+    if not isinstance(value, str):
+        return None
+    if not _ORG_ID_PATTERN.fullmatch(value):
+        return None
+    return value
+
+
+def _user_cache_tag() -> str:
+    getuid = getattr(os, "getuid", None)
+    if callable(getuid):
+        return str(getuid())
+    raw_user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_user).strip("_")
+    return cleaned or "user"
 
 
 def candidate_paths(mapping_file: str | Path | None = None) -> list[Path]:
@@ -50,14 +71,30 @@ def candidate_paths(mapping_file: str | Path | None = None) -> list[Path]:
 
 
 def default_runtime_cache_path() -> Path:
-    """Return the writable runtime cache location outside tracked repo files."""
+    """Return a user/isolation-scoped runtime cache path outside tracked repo files.
+
+    Resolution order:
+    1. ``SID_ORGID_CACHE_FILE``;
+    2. ``RESEARCH_FEEDBACK_STATE_ROOT``;
+    3. ``LOCALAPPDATA`` (Windows) / ``XDG_CACHE_HOME`` or ``XDG_STATE_HOME``;
+    4. per-user directory ``<tempdir>/stockinfo-dl-simple-<uid>`` (``0o700`` on POSIX).
+    """
     explicit = os.environ.get(ENV_ORGID_CACHE_FILE, "").strip()
     if explicit:
         return Path(explicit)
     state_dir = os.environ.get(_ENV_STATE_ROOT, "").strip()
     if state_dir:
         return Path(state_dir) / _RUNTIME_CACHE_FILENAME
-    return Path(gettempdir()) / "stockinfo-dl-simple" / _RUNTIME_CACHE_FILENAME
+    env_candidates = (
+        ("LOCALAPPDATA", "XDG_CACHE_HOME", "XDG_STATE_HOME")
+        if sys.platform == "win32"
+        else ("XDG_CACHE_HOME", "XDG_STATE_HOME")
+    )
+    for env_name in env_candidates:
+        base = os.environ.get(env_name, "").strip()
+        if base:
+            return Path(base) / "stockinfo-dl-simple" / _RUNTIME_CACHE_FILENAME
+    return Path(gettempdir()) / f"stockinfo-dl-simple-{_user_cache_tag()}" / _RUNTIME_CACHE_FILENAME
 
 
 def _select_path(mapping_file: str | Path | None) -> Path:
@@ -68,10 +105,11 @@ def _select_path(mapping_file: str | Path | None) -> Path:
 
 
 def _read_entries(path: Path) -> dict[str, str]:
-    if not path.exists():
+    resolved = native_path(path)
+    if not resolved.exists():
         return {}
     try:
-        raw: Any = json.loads(path.read_text(encoding="utf-8"))
+        raw: Any = json.loads(resolved.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         log.warning("Failed to read org-id cache", exc_info=True)
         return {}
@@ -82,10 +120,10 @@ def _read_entries(path: Path) -> dict[str, str]:
     for stock_code, item in raw.items():
         if not isinstance(item, dict):
             continue
-        org_id = item.get("orgId") or item.get("org_id")
-        if not isinstance(org_id, str) or not org_id.strip():
+        org_id = _valid_org_id(item.get("orgId") or item.get("org_id"))
+        if org_id is None:
             continue
-        entries[str(stock_code)] = org_id.strip()
+        entries[str(stock_code)] = org_id
     return entries
 
 
@@ -120,6 +158,20 @@ class RuntimeOrgIdCache:
     def path(self) -> Path:
         return self._path
 
+    def _ensure_private_parent(self) -> None:
+        parent = native_path(self._path.parent)
+        parent.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            try:
+                resolved_parent = self._path.parent.resolve()
+                temp_root = Path(gettempdir()).resolve()
+            except OSError:
+                return
+            if resolved_parent.parent == temp_root and resolved_parent.name.startswith(
+                "stockinfo-dl-simple-"
+            ):
+                os.chmod(parent, 0o700)
+
     def get_org_id(self, stock_code: str) -> str | None:
         code = standardize_stock_code(stock_code)
         if not code:
@@ -130,10 +182,11 @@ class RuntimeOrgIdCache:
 
     def put_org_id(self, stock_code: str, org_id: str) -> bool:
         code = standardize_stock_code(stock_code)
-        clean_org_id = org_id.strip() if isinstance(org_id, str) else ""
-        if not code or not clean_org_id:
+        clean_org_id = _valid_org_id(org_id)
+        if not code or clean_org_id is None:
             return False
         try:
+            self._ensure_private_parent()
             with exclusive_file(self._path):
                 current = _read_entries(self._path)
                 if current.get(code) == clean_org_id:
@@ -195,8 +248,9 @@ class OrgIdIdentityResolver:
         if runtime_cached:
             return runtime_cached
         resolved = self._client.resolve_org_id(code, budget=budget)
-        if resolved:
-            self.runtime_cache.put_org_id(code, resolved)
+        valid = _valid_org_id(resolved)
+        if valid is not None:
+            self.runtime_cache.put_org_id(code, valid)
         return resolved
 
 

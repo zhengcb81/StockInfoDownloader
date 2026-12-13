@@ -78,9 +78,18 @@ class _FileHandler(logging.FileHandler):
         self._pending_marker = target.with_name(target.name + ".rotating.pending")
         self.maxBytes = max_bytes
         self.backupCount = backup_count
-        # Validate an unusable configured sink before replacing the active one.
-        with exclusive_file(target), target.open("ab"):
-            pass
+        # Validate an unusable configured sink before replacing the active one,
+        # and detect any pre-existing interrupted rollover once on startup.
+        with exclusive_file(target):
+            with target.open("ab"):
+                pass
+            if max_bytes > 0 and backup_count > 0 and self._find_pending_rotation() is not None:
+                try:
+                    with self._pending_marker.open("wb"):
+                        pass
+                except PermissionError as exc:
+                    if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33):
+                        raise
 
     def _find_pending_rotation(self) -> Path | None:
         prefix = self.target.name + ".rotating."
@@ -90,15 +99,26 @@ class _FileHandler(logging.FileHandler):
             None,
         )
 
+    def _safe_unlink_marker(self) -> None:
+        try:
+            self._pending_marker.unlink(missing_ok=True)
+        except PermissionError as exc:
+            if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+
     def _archive(self, pending: Path | None) -> None:
         # Move the active file first. A reader holding it cannot cause an
         # archive to be evicted before we know rollover can start.
         stem = self.target.name + ".rotating"
         if pending is None:
             pending = self.target.with_name(f"{stem}.{self.backupCount}")
-            os.replace(self.target, pending)
             with self._pending_marker.open("wb"):
                 pass
+            try:
+                os.replace(self.target, pending)
+            except OSError:
+                self._safe_unlink_marker()
+                raise
         index = int(pending.suffix[1:])
         while index > 1:
             old = self.target.with_name(f"{self.target.name}.{index - 1}")
@@ -111,7 +131,7 @@ class _FileHandler(logging.FileHandler):
             pending = next_pending
             index -= 1
         os.replace(pending, self.target.with_name(f"{self.target.name}.1"))
-        self._pending_marker.unlink(missing_ok=True)
+        self._safe_unlink_marker()
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -133,15 +153,15 @@ class _FileHandler(logging.FileHandler):
         if not needs_rollover and not self._pending_marker.exists():
             return
         pending = self._find_pending_rotation()
-        if pending is None and not needs_rollover:
-            self._pending_marker.unlink(missing_ok=True)
-            return
         try:
+            if pending is None and not needs_rollover:
+                self._pending_marker.unlink(missing_ok=True)
+                return
             self._archive(pending)
         except PermissionError as exc:
             if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33):
                 raise
-            # A Windows reader can hold the active file or archive
+            # A Windows reader can hold the active file, archive, or marker
             # without delete sharing. Preserve the current record.
 
     def handleError(self, record: logging.LogRecord) -> None:
